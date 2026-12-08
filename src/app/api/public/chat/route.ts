@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveServerError } from "@/lib/apiError";
 import { prisma } from "@/lib/prisma";
 import { PlaybookTriggerRule, WidgetCustomizerConfig } from "@/types/radar";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { parseGenres } from "@/lib/taxonomies";
 import { resolveLeadIanaTimeZone } from "@/utils/timezoneWindow";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 import {
   cancelPendingVisitorLeaveSummary,
   scheduleVisitorLeaveSummary,
@@ -698,6 +700,8 @@ async function recordVisitorPresenceLabel(
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
+    const tenantHint = body?.tenantId || body?.tenant || body?.workspace || request;
+    return await withResolvedTenant(tenantHint, async () => {
     const {
       action,
       visitorId,
@@ -1826,16 +1830,20 @@ export async function POST(request: NextRequest) {
         },
       }
     );
+    });
   } catch (error) {
+    console.error("[API Error - POST /api/public/chat]:", error);
+    const resolved = resolveServerError(error, "Unable to process chat request. Please try again.");
     return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Public chat request failed" },
-      { status: 500, headers: corsHeaders }
+      { success: false, error: resolved.message, code: resolved.code },
+      { status: resolved.status, headers: corsHeaders }
     );
   }
 }
 
 export async function GET(request: NextRequest) {
   try {
+    return await withResolvedTenant(request, async () => {
     const { searchParams } = new URL(request.url);
     const visitorId = searchParams.get("visitorId");
     const brandIdParam = searchParams.get("brandId");
@@ -2141,10 +2149,13 @@ export async function GET(request: NextRequest) {
       },
       { headers: corsHeaders }
     );
+    });
   } catch (error) {
+    console.error("[API Error - GET /api/public/chat]:", error);
+    const resolved = resolveServerError(error, "Unable to load chat messages right now.");
     return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load public messages" },
-      { status: 500, headers: corsHeaders }
+      { success: false, error: resolved.message, code: resolved.code },
+      { status: resolved.status, headers: corsHeaders }
     );
   }
 }

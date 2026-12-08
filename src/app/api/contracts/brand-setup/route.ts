@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function PUT(request: NextRequest) {
   try {
@@ -76,9 +77,6 @@ export async function PUT(request: NextRequest) {
 
     return NextResponse.json({ success: true, setup: saved });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to save brand setup" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API contracts/brand-setup/route.ts", "Failed to save brand setup");
   }
 }

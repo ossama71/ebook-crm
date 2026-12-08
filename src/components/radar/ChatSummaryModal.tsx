@@ -15,6 +15,7 @@ import {
   AlertCircle,
   FileText,
 } from "lucide-react";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 
 export interface ChatSummaryItem {
   id: string;
@@ -92,19 +93,20 @@ export function ChatSummaryModal({
     setError(null);
 
     fetch(`/api/radar/visitors/${encodeURIComponent(visitorId)}/summary`)
-      .then((res) => res.json())
+      .then(async (res) => {
+        const data = await safeParseResponseJson(res);
+        if (!res.ok || !data?.success) {
+          throw new Error(await extractApiErrorMessage(res, "Unable to load chat summary timeline.", data));
+        }
+        return data;
+      })
       .then((data) => {
         if (cancelled) return;
-        if (!data.success) {
-          setError(data.error || "Unable to load chat summary timeline.");
-          setSummaries([]);
-        } else {
-          setSummaries(Array.isArray(data.summaries) ? data.summaries : []);
-        }
+        setSummaries(Array.isArray(data.summaries) ? data.summaries : []);
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Failed to fetch chat summaries.");
+        setError(getFriendlyErrorMessage(err, "Failed to load chat summaries."));
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);

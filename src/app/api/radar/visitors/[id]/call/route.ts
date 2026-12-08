@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { recordLeadInteraction, resolveStructuredAttribution } from "@/lib/interactionLogger";
+import { apiErrorResponse } from "@/lib/apiError";
 
 const loggedCallIds = new Set<string>();
 
@@ -169,9 +170,6 @@ export async function POST(
       message: formattedMsg,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to log voice call" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/[id]/call/route.ts", "Failed to log voice call");
   }
 }

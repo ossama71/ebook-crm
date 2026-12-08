@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 import {
   AI_MODEL_CATALOG,
+  getConfiguredPlatformProviders,
   getOrCreateAiSettings,
-  maskApiKey,
   resolveEffectiveApiKey,
 } from "@/lib/ai";
 
@@ -16,21 +17,25 @@ export async function GET() {
     }
 
     const s = await getOrCreateAiSettings();
-    const resolved = resolveEffectiveApiKey(s.provider, s.apiKey);
+    const configuredProviders = getConfiguredPlatformProviders();
+    const effectiveProvider = configuredProviders[s.provider as "gemini" | "openai" | "anthropic"]
+      ? s.provider
+      : "gemini";
+    const resolved = resolveEffectiveApiKey(effectiveProvider);
 
     return NextResponse.json({
       success: true,
       settings: {
         id: s.id,
         isEnabled: s.isEnabled,
-        provider: s.provider,
+        provider: effectiveProvider,
         model: s.model,
         temperature: s.temperature,
         maxTokens: s.maxTokens,
         systemPrompt: s.systemPrompt,
         hasApiKey: Boolean(resolved.apiKey),
         apiKeySource: resolved.source,
-        maskedApiKey: maskApiKey(resolved.apiKey),
+        configuredProviders,
         totalRequests: s.totalRequests,
         totalInputTokens: s.totalInputTokens,
         totalOutputTokens: s.totalOutputTokens,
@@ -42,10 +47,7 @@ export async function GET() {
       catalog: AI_MODEL_CATALOG,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load AI settings" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API settings/ai/route.ts", "Failed to load AI settings");
   }
 }
 
@@ -74,20 +76,13 @@ export async function PUT(request: NextRequest) {
         },
       });
     } else {
-      const nextApiKey =
-        body.clearSavedKey === true
-          ? null
-          : typeof body.apiKey === "string" && body.apiKey.trim()
-          ? body.apiKey.trim()
-          : current.apiKey;
-
       await prisma.aiSettings.update({
         where: { id: "global-ai-settings" },
         data: {
           isEnabled: body.isEnabled !== undefined ? Boolean(body.isEnabled) : current.isEnabled,
           provider: body.provider ? String(body.provider).trim() : current.provider,
           model: body.model ? String(body.model).trim() : current.model,
-          apiKey: nextApiKey,
+          apiKey: null,
           temperature:
             body.temperature !== undefined
               ? Math.max(0, Math.min(1.5, Number(body.temperature) || 0.4))
@@ -103,7 +98,8 @@ export async function PUT(request: NextRequest) {
     }
 
     const updated = await getOrCreateAiSettings();
-    const resolved = resolveEffectiveApiKey(updated.provider, updated.apiKey);
+    const configuredProviders = getConfiguredPlatformProviders();
+    const resolved = resolveEffectiveApiKey(updated.provider);
 
     return NextResponse.json({
       success: true,
@@ -117,7 +113,7 @@ export async function PUT(request: NextRequest) {
         systemPrompt: updated.systemPrompt,
         hasApiKey: Boolean(resolved.apiKey),
         apiKeySource: resolved.source,
-        maskedApiKey: maskApiKey(resolved.apiKey),
+        configuredProviders,
         totalRequests: updated.totalRequests,
         totalInputTokens: updated.totalInputTokens,
         totalOutputTokens: updated.totalOutputTokens,
@@ -128,9 +124,6 @@ export async function PUT(request: NextRequest) {
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to save AI settings" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API settings/ai/route.ts", "Failed to save AI settings");
   }
 }

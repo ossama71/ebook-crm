@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Portal } from "@/components/common/Portal";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import type {
   ContractBrandSetupItem,
   ContractPlaceholderField,
@@ -142,20 +143,22 @@ export function SendContractModal({
 
     if (!leadContext?.leadId) {
       fetch("/api/leads", { cache: "no-store" })
-        .then((r) => r.json())
+        .then((r) => safeParseResponseJson(r))
         .then((d) => {
-          if (d.success && Array.isArray(d.leads)) setAvailableLeads(d.leads);
+          if (d?.success && Array.isArray(d.leads)) setAvailableLeads(d.leads);
         })
         .catch(() => {});
     }
 
     fetch("/api/contracts", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((data) => {
-        if (!data.success) {
-          setErrorMsg(data.error || "Failed to load contracts");
-          return;
+      .then(async (r) => {
+        const data = await safeParseResponseJson(r);
+        if (!r.ok || !data?.success) {
+          throw new Error(await extractApiErrorMessage(r, "Failed to load contracts.", data));
         }
+        return data;
+      })
+      .then((data) => {
         const activeTpls: ContractTemplateItem[] = (data.templates || []).filter(
           (t: ContractTemplateItem) => t.isActive !== false
         );
@@ -180,7 +183,7 @@ export function SendContractModal({
           null;
         setSelectedBrandId(matchedBrand?.brandId || "");
       })
-      .catch(() => setErrorMsg("Network error loading contracts"))
+      .catch((err) => setErrorMsg(getFriendlyErrorMessage(err, "Unable to load contracts.")))
       .finally(() => setIsLoading(false));
   }, [isOpen, initialContractId, leadContext?.brandId, leadContext?.brandName]);
 
@@ -314,14 +317,14 @@ export function SendContractModal({
           channel: "preview",
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        setErrorMsg(data.error || "Failed to build preview PDF");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to build preview PDF.", data));
         return;
       }
       setPreviewPdfUrl(data.fileUrl);
-    } catch {
-      setErrorMsg("Network error generating PDF preview");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to generate PDF preview."));
     } finally {
       setIsPreviewing(false);
     }
@@ -381,9 +384,9 @@ export function SendContractModal({
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        setErrorMsg(data.error || "Failed to generate and send contract");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to generate and send contract.", data));
         return;
       }
 
@@ -432,8 +435,8 @@ export function SendContractModal({
       setTimeout(() => {
         onClose();
       }, 900);
-    } catch {
-      setErrorMsg("Network error dispatching contract");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to dispatch contract right now."));
     } finally {
       setIsGenerating(false);
     }

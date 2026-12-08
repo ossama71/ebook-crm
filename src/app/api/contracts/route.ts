@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { inspectUploadedPdf } from "@/lib/contractPdf";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET() {
   try {
@@ -100,10 +101,7 @@ export async function GET() {
       dispatches,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load contracts" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API contracts/route.ts", "Failed to load contracts");
   }
 }
 
@@ -174,9 +172,6 @@ export async function POST(request: NextRequest) {
       formFieldNames,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create contract" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API contracts/route.ts", "Failed to create contract");
   }
 }

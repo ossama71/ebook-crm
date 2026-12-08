@@ -19,6 +19,7 @@ import { LeadTranscriptModal } from "@/components/radar/LeadTranscriptModal";
 import { ClaimLeadModal, ClaimDestinationPayload } from "@/components/radar/ClaimLeadModal";
 import { Skeleton, ErrorStateCard } from "@/components/common/Skeleton";
 import { useTaxonomies } from "@/hooks/useTaxonomies";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { CONTACT_ROLE_GROUPS, WORD_COUNT_STATUS_OPTIONS } from "@/lib/taxonomies";
 import {
   Snowflake,
@@ -152,18 +153,20 @@ export default function LeadPoolPage() {
     setFetchError(null);
     try {
       const res = await fetch("/api/leads");
-      if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.leads)) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to load Lead Pool.", data));
+      }
+      if (data?.success && Array.isArray(data.leads)) {
         const dbLeads: NegotiationLead[] = data.leads.map(mapDbLeadToNegotiationLead);
         saveStoredNegotiationLeads(dbLeads);
         setAllLeads(dbLeads);
-      } else if (data.error) {
-        throw new Error(data.error);
+      } else if (data?.error) {
+        throw new Error(getFriendlyErrorMessage(data.error, "Failed to load Lead Pool."));
       }
     } catch (err: any) {
       console.error("Failed to load leads from DB in pool:", err);
-      setFetchError(err.message || "Failed to load Lead Pool");
+      setFetchError(getFriendlyErrorMessage(err, "Failed to load Lead Pool."));
     } finally {
       setIsLoading(false);
     }

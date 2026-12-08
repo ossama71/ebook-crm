@@ -24,6 +24,15 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const isUnmountedRef = useRef(false);
+  const tenantIdRef = useRef<string>("omni-tenant-01");
+  tenantIdRef.current = currentUser?.tenantId || "omni-tenant-01";
+
+  const scopeRoom = useCallback((room: string) => {
+    if (!room || room.startsWith("t:")) return room;
+    const tId = tenantIdRef.current;
+    if (!tId || tId === "omni-tenant-01") return room;
+    return `t:${tId}:${room}`;
+  }, []);
 
   // Subscribe to an event
   const on = useCallback(<T = unknown,>(type: string, handler: EventHandler<T>): (() => void) => {
@@ -50,7 +59,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         socketRef.current.send(
           JSON.stringify({
             type,
-            room,
+            room: room ? scopeRoom(room) : undefined,
             payload,
             timestamp: Date.now(),
           })
@@ -59,26 +68,28 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         console.error("[Realtime] Failed to emit event:", type, err);
       }
     }
-  }, []);
+  }, [scopeRoom]);
 
   // Join a room (and record in activeRoomsRef for auto-rejoin on reconnect)
   const joinRoom = useCallback(
     (room: string) => {
       if (!room) return;
-      activeRoomsRef.current.add(room);
-      emit("join_room", {}, room);
+      const scoped = scopeRoom(room);
+      activeRoomsRef.current.add(scoped);
+      emit("join_room", {}, scoped);
     },
-    [emit]
+    [emit, scopeRoom]
   );
 
   // Leave a room
   const leaveRoom = useCallback(
     (room: string) => {
       if (!room) return;
-      activeRoomsRef.current.delete(room);
-      emit("leave_room", {}, room);
+      const scoped = scopeRoom(room);
+      activeRoomsRef.current.delete(scoped);
+      emit("leave_room", {}, scoped);
     },
-    [emit]
+    [emit, scopeRoom]
   );
 
   // Connection management
@@ -92,7 +103,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const host = window.location.host;
       const userIdParam = currentUser?.id ? `&userId=${encodeURIComponent(currentUser.id)}` : "";
-      const wsUrl = `${protocol}//${host}/api/ws?role=rep${userIdParam}`;
+      const tenantParam = currentUser?.tenantId ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : "";
+      const wsUrl = `${protocol}//${host}/api/ws?role=rep${userIdParam}${tenantParam}`;
 
       const ws = new WebSocket(wsUrl);
       socketRef.current = ws;
@@ -105,13 +117,15 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         setIsConnected(true);
         reconnectAttemptsRef.current = 0;
 
-        // Auto-join default floor room
-        ws.send(JSON.stringify({ type: "join_room", room: "reps_floor" }));
+        const defaultFloorRoom = scopeRoom("reps_floor");
+        // Auto-join tenant-scoped default floor room
+        ws.send(JSON.stringify({ type: "join_room", room: defaultFloorRoom }));
 
         // Rejoin any other rooms that were active before reconnect
         activeRoomsRef.current.forEach((room) => {
-          if (room !== "reps_floor") {
-            ws.send(JSON.stringify({ type: "join_room", room }));
+          const scoped = scopeRoom(room);
+          if (scoped !== defaultFloorRoom) {
+            ws.send(JSON.stringify({ type: "join_room", room: scoped }));
           }
         });
       };

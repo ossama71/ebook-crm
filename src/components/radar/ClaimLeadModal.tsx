@@ -53,7 +53,7 @@ export function ClaimLeadModal({
     setLoadingCategories(true);
 
     fetch("/api/campaigns/categories")
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
       .then((data) => {
         if (data?.success && Array.isArray(data.categories)) {
           setCategories(data.categories);

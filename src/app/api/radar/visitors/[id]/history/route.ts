@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(
   request: NextRequest,
@@ -143,9 +144,6 @@ export async function GET(
       totalPastCount: pastSessions.length,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load past sessions" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/[id]/history/route.ts", "Failed to load past sessions");
   }
 }

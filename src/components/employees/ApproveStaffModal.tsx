@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser, UserRole } from "@/types/auth";
+import { getFriendlyErrorMessage } from "@/lib/clientError";
 import {
   X,
   UserCheck,
@@ -116,7 +117,7 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
       toast.success(`Account for ${applicant.realFullName} approved successfully!`);
       onClose();
     } catch (err: any) {
-      toast.error(err?.message || "Failed to approve staff member.");
+      toast.error(getFriendlyErrorMessage(err, "Failed to approve staff member."));
     } finally {
       setIsSaving(false);
     }

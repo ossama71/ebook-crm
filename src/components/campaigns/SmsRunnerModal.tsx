@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Portal } from "@/components/common/Portal";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { NegotiationLead, OutreachCampaignItem } from "@/types/radar";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -192,8 +193,11 @@ export function SmsRunnerModal({
           approachingBrandName: resolvedApproachingBrand?.name || null,
         }),
       });
-      const data = await res.json();
-      const firstResult = data.results?.[0];
+      const data = await safeParseResponseJson(res);
+      const firstResult = data?.results?.[0];
+      const errMsg = !res.ok || !data?.success
+        ? await extractApiErrorMessage(res, firstResult?.reason || "Failed to log SMS dispatch.", data)
+        : null;
 
       setFeed((prev) => [
         {
@@ -201,14 +205,27 @@ export function SmsRunnerModal({
           phone: lead.phoneNumber || "",
           text: renderedMsgs.join(" -> "),
           count: renderedMsgs.length,
-          status: res.ok && data.success ? "Sent / Logged" : firstResult?.reason || "Error",
+          status: errMsg ? errMsg : "Sent / Logged",
           at: new Date().toLocaleTimeString(),
         },
         ...prev,
       ]);
 
       await onExecuted();
-      return true;
+      return !errMsg;
+    } catch (err) {
+      setFeed((prev) => [
+        {
+          leadName: lead.authorName,
+          phone: lead.phoneNumber || "",
+          text: renderedMsgs.join(" -> "),
+          count: renderedMsgs.length,
+          status: getFriendlyErrorMessage(err, "Unable to log SMS dispatch."),
+          at: new Date().toLocaleTimeString(),
+        },
+        ...prev,
+      ]);
+      return false;
     } finally {
       setIsDispatchingOne(false);
       setDispatchStatusLabel("");
@@ -291,9 +308,9 @@ export function SmsRunnerModal({
         callbackTimeOptional: data.callbackTimeOptional,
       }),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || "Failed to log SMS outcome");
+    const json = await safeParseResponseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(await extractApiErrorMessage(res, "Failed to log SMS outcome.", json));
     }
     setShowOutcomeForm(false);
     await onExecuted();

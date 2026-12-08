@@ -44,6 +44,7 @@ import {
 import type { ChatFileAttachment } from "@/types/radar";
 import { ChatRichCard } from "@/components/radar/ChatRichCard";
 import { buildSelectionResponseAttachment, isRichCardAttachment } from "@/lib/chatCards";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 
 interface VisitorVoiceCallState {
   callId: string;
@@ -157,6 +158,14 @@ function persistContactInfo(name?: string, email?: string, phone?: string, brand
 }
 
 export default function ChatDemoPage() {
+  const [tenantSlug] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      const urlParams = new URLSearchParams(window.location.search || "");
+      return urlParams.get("tenant") || urlParams.get("t") || "";
+    }
+    return "";
+  });
+
   // Brand selection automatically derived from URL query parameters (?brandId=...)
   const [selectedBrandId, setSelectedBrandId] = useState<string>(() => {
     if (typeof window !== "undefined") {
@@ -268,7 +277,8 @@ export default function ChatDemoPage() {
     if (brandsFetchedRef.current) return;
     brandsFetchedRef.current = true;
 
-    fetch("/api/brands?light=true")
+    const tenantQ = tenantSlug ? `&tenant=${encodeURIComponent(tenantSlug)}` : "";
+    fetch(`/api/brands?light=true${tenantQ}`)
       .then((res) => res.json())
       .then((data) => {
         if (data?.success && Array.isArray(data.brands) && data.brands.length > 0) {
@@ -325,14 +335,14 @@ export default function ChatDemoPage() {
         if (registeredBrandRef.current === effectiveBrandId && currentSavedId) {
           const isVisibleNow = typeof document === "undefined" || !document.hidden;
           // Touch presence on the server cleanly respecting tab visibility
-          fetch(`/api/public/chat?visitorId=${encodeURIComponent(currentSavedId)}&brandId=${encodeURIComponent(effectiveBrandId)}&tabFocused=${isVisibleNow ? "1" : "0"}`).catch(() => {});
+          fetch(`/api/public/chat?visitorId=${encodeURIComponent(currentSavedId)}&brandId=${encodeURIComponent(effectiveBrandId)}&tabFocused=${isVisibleNow ? "1" : "0"}${tenantSlug ? `&tenant=${encodeURIComponent(tenantSlug)}` : ""}`).catch(() => {});
           return;
         }
 
         isRegisteringRef.current = true;
         registeredBrandRef.current = effectiveBrandId;
 
-        const res = await fetch("/api/public/chat", {
+        const res = await fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -400,7 +410,7 @@ export default function ChatDemoPage() {
       try {
         const pollBrand = selectedBrandId || activeBrand.id;
         const isVisibleNow = typeof document === "undefined" || !document.hidden;
-        const res = await fetch(`/api/public/chat?visitorId=${encodeURIComponent(visitorId)}${pollBrand && pollBrand !== "brand-default" ? `&brandId=${encodeURIComponent(pollBrand)}` : ""}&tabFocused=${isVisibleNow ? "1" : "0"}`);
+        const res = await fetch(`/api/public/chat?visitorId=${encodeURIComponent(visitorId)}${pollBrand && pollBrand !== "brand-default" ? `&brandId=${encodeURIComponent(pollBrand)}` : ""}&tabFocused=${isVisibleNow ? "1" : "0"}${tenantSlug ? `&tenant=${encodeURIComponent(tenantSlug)}` : ""}`);
         if (!res.ok) return;
         const data = await res.json();
         if (data.isBlocked) {
@@ -481,7 +491,7 @@ export default function ChatDemoPage() {
       }
 
       // 2. Persist presence & log clean tab switch/return event when visibility changed
-      fetch("/api/public/chat", {
+      fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -534,7 +544,8 @@ export default function ChatDemoPage() {
       try {
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
         const isVisible = typeof document !== "undefined" && !document.hidden;
-        const wsUrl = `${protocol}//${window.location.host}/api/ws?role=visitor&visitorId=${encodeURIComponent(visitorId)}&room=visitor_${encodeURIComponent(visitorId)}&tabFocused=${isVisible ? "1" : "0"}`;
+        const tenantParam = tenantSlug ? `&tenant=${encodeURIComponent(tenantSlug)}` : "";
+        const wsUrl = `${protocol}//${window.location.host}/api/ws?role=visitor&visitorId=${encodeURIComponent(visitorId)}&room=visitor_${encodeURIComponent(visitorId)}&tabFocused=${isVisible ? "1" : "0"}${tenantParam}`;
         ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
@@ -652,7 +663,7 @@ export default function ChatDemoPage() {
         const blob = new Blob([payload], { type: "application/json" });
         navigator.sendBeacon("/api/public/chat", blob);
       } else {
-        fetch("/api/public/chat", {
+        fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: payload,
@@ -1065,7 +1076,7 @@ export default function ChatDemoPage() {
 
       typingTimerRef.current = setTimeout(async () => {
         try {
-          await fetch("/api/public/chat", {
+          await fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -1087,7 +1098,7 @@ export default function ChatDemoPage() {
 
     // Reset typing sneak peek
     try {
-      fetch("/api/public/chat", {
+      fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "typing", visitorId, typingText: null }),
@@ -1095,7 +1106,7 @@ export default function ChatDemoPage() {
     } catch {}
 
     try {
-      const res = await fetch("/api/public/chat", {
+      const res = await fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1107,8 +1118,12 @@ export default function ChatDemoPage() {
           currentSection: "Direct Live Consultation",
         }),
       });
-      const data = await res.json();
-      if (data.success && data.message) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setCallStatusError(await extractApiErrorMessage(res, "Message could not be delivered. Please try again.", data));
+        return;
+      }
+      if (data.message) {
         setMessages((prev) => {
           if (prev.some((m) => m.id === data.message.id)) return prev;
           return [...prev, data.message];
@@ -1119,6 +1134,7 @@ export default function ChatDemoPage() {
       }
     } catch (err) {
       console.error("Failed to send message:", err);
+      setCallStatusError(getFriendlyErrorMessage(err, "Unable to send your message. Please check your connection."));
     } finally {
       setIsSending(false);
     }
@@ -1147,7 +1163,7 @@ export default function ChatDemoPage() {
       if (offlineName.trim() || offlineEmail.trim()) {
         persistContactInfo(offlineName, offlineEmail, undefined, targetBrand);
       }
-      const res = await fetch("/api/public/chat", {
+      const res = await fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1159,12 +1175,15 @@ export default function ChatDemoPage() {
           currentUrl: "/chat",
         }),
       });
-      const data = await res.json();
-      if (data.success) {
-        setOfflineSubmitted(true);
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setCallStatusError(await extractApiErrorMessage(res, "Unable to submit your inquiry. Please try again.", data));
+        return;
       }
+      setOfflineSubmitted(true);
     } catch (err) {
       console.error("Offline inquiry failed:", err);
+      setCallStatusError(getFriendlyErrorMessage(err, "Unable to submit your inquiry right now."));
     }
   };
 
@@ -1172,7 +1191,7 @@ export default function ChatDemoPage() {
   const handleSubmitCsat = async () => {
     if (!visitorId) return;
     try {
-      const res = await fetch("/api/public/chat", {
+      const res = await fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1182,13 +1201,16 @@ export default function ChatDemoPage() {
           csatComment,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
-        setCsatSubmitted(true);
-        setShowCsatModal(false);
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setCallStatusError(await extractApiErrorMessage(res, "Could not save your rating. Please try again.", data));
+        return;
       }
+      setCsatSubmitted(true);
+      setShowCsatModal(false);
     } catch (err) {
       console.error("CSAT submission failed:", err);
+      setCallStatusError(getFriendlyErrorMessage(err, "Could not save your rating right now."));
     }
   };
 
@@ -1200,7 +1222,7 @@ export default function ChatDemoPage() {
     persistContactInfo(undefined, transcriptEmail, undefined, selectedBrandId || activeBrand.id);
     setIsEmailingTranscript(true);
     try {
-      const res = await fetch("/api/public/chat", {
+      const res = await fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1209,14 +1231,17 @@ export default function ChatDemoPage() {
           email: transcriptEmail.trim(),
         }),
       });
-      const data = await res.json();
-      if (data.success) {
-        setEmailTranscriptSuccess(data.emailedTo || transcriptEmail);
-        setShowEmailModal(false);
-        setTimeout(() => setEmailTranscriptSuccess(null), 6000);
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setCallStatusError(await extractApiErrorMessage(res, "Could not email transcript. Please verify your email and try again.", data));
+        return;
       }
+      setEmailTranscriptSuccess(data.emailedTo || transcriptEmail);
+      setShowEmailModal(false);
+      setTimeout(() => setEmailTranscriptSuccess(null), 6000);
     } catch (err) {
       console.error("Failed to email transcript:", err);
+      setCallStatusError(getFriendlyErrorMessage(err, "Unable to email transcript right now."));
     } finally {
       setIsEmailingTranscript(false);
     }

@@ -9,6 +9,8 @@ import React, {
   ReactNode,
 } from "react";
 import { StaffUser, UserRole, BrandInfo, BrandPersona } from "@/types/auth";
+import { useToast } from "@/context/ToastContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 
 interface AuthContextType {
   currentUser: StaffUser | null;
@@ -18,8 +20,28 @@ interface AuthContextType {
   updateAgencyName: (name: string) => void;
   updateBrands: (brands: BrandInfo[]) => void;
   createBrand: (data: Partial<BrandInfo>) => Promise<{ success: boolean; error?: string; brand?: BrandInfo }>;
-  login: (email: string, pass: string) => Promise<{ success: boolean; error?: string; isPending?: boolean }>;
-  requestAccount: (name: string, email: string, pass: string) => Promise<{ success: boolean; error?: string }>;
+  login: (
+    username: string,
+    pass: string
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    isPending?: boolean;
+  }>;
+  requestAccount: (payload: {
+    name: string;
+    username: string;
+    email?: string;
+    password: string;
+    companyName?: string;
+  }) => Promise<{ success: boolean; error?: string; message?: string }>;
+  createAgency: (payload: {
+    companyName: string;
+    name: string;
+    username: string;
+    email?: string;
+    password: string;
+  }) => Promise<{ success: boolean; error?: string; pendingApproval?: boolean; message?: string }>;
   logout: () => Promise<void>;
   refreshEmployees: () => Promise<StaffUser[] | null>;
   refreshBrands: () => Promise<BrandInfo[] | null>;
@@ -103,6 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [brands, setBrands] = useState<BrandInfo[]>([]);
   const [agencyName, setAgencyName] = useState<string>("OmniPublish Holdings LLC");
   const [isMainSidebarCollapsed, setIsMainSidebarCollapsedState] = useState(false);
+  const toast = useToast();
 
   const setIsMainSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>> = (valOrFn) => {
     setIsMainSidebarCollapsedState(prev => {
@@ -121,8 +144,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const res = await fetch("/api/brands");
       if (res.ok) {
-        const data = await res.json();
-        if (data.success && Array.isArray(data.brands)) {
+        const data = await safeParseResponseJson(res);
+        if (data?.success && Array.isArray(data.brands)) {
           setBrands(data.brands);
           return data.brands;
         }
@@ -138,8 +161,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const res = await fetch("/api/employees");
       if (res.ok) {
-        const data = await res.json();
-        if (data.success && Array.isArray(data.users)) {
+        const data = await safeParseResponseJson(res);
+        if (data?.success && Array.isArray(data.users)) {
           setUsers(data.users);
           try {
             localStorage.setItem("omni_staff_users", JSON.stringify(data.users));
@@ -160,16 +183,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const meRes = await fetch("/api/auth/me");
       if (meRes.ok) {
-        const meData = await meRes.json();
-        if (meData.success && meData.user) {
+        const meData = await safeParseResponseJson(meRes);
+        if (meData?.success && meData.user) {
           // Also fetch full personas for this user
-          const pRes = await fetch("/api/personas");
           let personas: BrandPersona[] = [];
-          if (pRes.ok) {
-            const pData = await pRes.json();
-            if (pData.success && Array.isArray(pData.personas)) {
-              personas = pData.personas;
+          try {
+            const pRes = await fetch("/api/personas");
+            if (pRes.ok) {
+              const pData = await safeParseResponseJson(pRes);
+              if (pData?.success && Array.isArray(pData.personas)) {
+                personas = pData.personas;
+              }
             }
+          } catch {
+            // ignore optional persona load failure
           }
           const fullUser = { ...meData.user, brandPersonas: personas };
           setCurrentUser(fullUser);
@@ -216,70 +243,152 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     async function init() {
-      await refreshBrands();
+      const path = typeof window !== "undefined" ? window.location.pathname : "";
+      const isPublicOrAuthPath =
+        path === "/" ||
+        path === "/login" ||
+        path === "/signup" ||
+        path.startsWith("/control-panel-apq684") ||
+        path.startsWith("/pay/") ||
+        path.startsWith("/chat-demo");
+
+      if (isPublicOrAuthPath) {
+        // Lightweight auth check only if cached session hint exists; never hammer /api/brands or /api/employees when unauthenticated
+        let hasCached = false;
+        try {
+          hasCached = Boolean(localStorage.getItem("omni_current_user"));
+        } catch {}
+        if (hasCached) {
+          await refreshCurrentUser();
+        } else {
+          setIsAuthLoaded(true);
+        }
+        return;
+      }
+
       await refreshCurrentUser();
+      await refreshBrands();
       await refreshEmployees();
     }
     init();
   }, [refreshBrands, refreshCurrentUser, refreshEmployees]);
 
-  // Login handler
-  const login = async (email: string, pass: string) => {
+  // Login handler (Username + Password)
+  const login = async (username: string, pass: string) => {
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password: pass }),
+        body: JSON.stringify({
+          username,
+          password: pass,
+        }),
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        const msg = await extractApiErrorMessage(res, "Invalid username or password.", data);
         return {
           success: false,
-          error: data.error || "Invalid credentials.",
-          isPending: Boolean(data.isPending),
+          error: msg,
+          isPending: Boolean(data?.isPending),
         };
       }
 
       await refreshCurrentUser();
+      await refreshBrands();
       await refreshEmployees();
       return { success: true };
-    } catch {
-      return { success: false, error: "Network connection error to database server." };
+    } catch (err) {
+      return {
+        success: false,
+        error: getFriendlyErrorMessage(err, "Unable to reach the authentication server. Please try again."),
+      };
     }
   };
 
-  // Register request handler
-  const requestAccount = async (name: string, email: string, pass: string) => {
+  // Staff register request handler
+  const requestAccount = async (payload: {
+    name: string;
+    username: string;
+    email?: string;
+    password: string;
+    companyName?: string;
+  }) => {
     try {
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password: pass }),
+        body: JSON.stringify({
+          mode: "staff",
+          ...payload,
+        }),
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Failed to submit registration." };
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        const msg = await extractApiErrorMessage(res, "Failed to submit account registration.", data);
+        return { success: false, error: msg };
       }
 
-      await refreshEmployees();
-      return { success: true };
-    } catch {
-      return { success: false, error: "Network connection error." };
+      return { success: true, message: data.message };
+    } catch (err) {
+      return {
+        success: false,
+        error: getFriendlyErrorMessage(err, "Unable to reach the registration server. Please try again."),
+      };
+    }
+  };
+
+  // Company account application handler (Pending super-admin approval)
+  const createAgency = async (payload: {
+    companyName: string;
+    name: string;
+    username: string;
+    email?: string;
+    password: string;
+  }) => {
+    try {
+      const res = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "create_agency",
+          ...payload,
+        }),
+      });
+
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        const msg = await extractApiErrorMessage(res, "Failed to submit company application.", data);
+        return { success: false, error: msg };
+      }
+
+      return {
+        success: true,
+        pendingApproval: Boolean(data?.pendingApproval),
+        message: data?.message,
+      };
+    } catch (err) {
+      return {
+        success: false,
+        error: getFriendlyErrorMessage(err, "Unable to reach the application server. Please try again."),
+      };
     }
   };
 
   // Logout handler
   const logout = async () => {
+    setCurrentUser(null);
+    setUsers([]);
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      localStorage.removeItem("omni_current_user");
+      localStorage.removeItem("omni_staff_users");
     } catch {
       // ignore
     }
-    setCurrentUser(null);
     try {
-      localStorage.removeItem("omni_current_user");
+      await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
     } catch {
       // ignore
     }
@@ -301,7 +410,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   ) => {
     try {
       const chosenBrand = brands.find(b => b.id === data.assignedBrandId) || brands[0];
-      await fetch(`/api/employees/${userId}`, {
+      const res = await fetch(`/api/employees/${userId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -320,9 +429,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           brandEmail: data.initialPersona?.brandEmail,
         }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to approve staff member."));
+        return;
+      }
       await refreshEmployees();
-    } catch {
-      // fallback
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to approve staff member."));
     }
   };
 
@@ -347,17 +460,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           leadAssignedBrandIds: leadAssignedBrandIds || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Failed to assign brands" };
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        return { success: false, error: await extractApiErrorMessage(res, "Failed to assign brands.", data) };
       }
       await refreshEmployees();
       if (currentUser?.id === userId) {
         await refreshCurrentUser();
       }
       return { success: true };
-    } catch (err: any) {
-      return { success: false, error: err?.message || "Network error" };
+    } catch (err) {
+      return { success: false, error: getFriendlyErrorMessage(err, "Network error assigning brands.") };
     }
   };
 
@@ -367,17 +480,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     perms: { canReassignLeads?: boolean; canDeleteLeads?: boolean; canChat?: boolean; role?: UserRole }
   ) => {
     try {
-      await fetch(`/api/employees/${userId}`, {
+      const res = await fetch(`/api/employees/${userId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "update_permissions", ...perms }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to update staff permissions."));
+        return;
+      }
       await refreshEmployees();
       if (currentUser?.id === userId) {
         await refreshCurrentUser();
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to update staff permissions."));
     }
   };
 
@@ -389,11 +506,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "release_leads" }),
       });
-      const data = await res.json();
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        return { success: false, message: await extractApiErrorMessage(res, "Failed to release leads.", data) };
+      }
       await refreshEmployees();
-      return { success: data.success, count: data.releasedCount, message: data.message };
-    } catch {
-      return { success: false, message: "Network error releasing leads." };
+      return { success: true, count: data.releasedCount, message: data.message };
+    } catch (err) {
+      return { success: false, message: getFriendlyErrorMessage(err, "Network error releasing leads.") };
     }
   };
 
@@ -405,11 +525,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "reassign_leads", targetUserId }),
       });
-      const data = await res.json();
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        return { success: false, message: await extractApiErrorMessage(res, "Failed to reassign leads.", data) };
+      }
       await refreshEmployees();
-      return { success: data.success, count: data.reassignedCount, message: data.message };
-    } catch {
-      return { success: false, message: "Network error reassigning leads." };
+      return { success: true, count: data.reassignedCount, message: data.message };
+    } catch (err) {
+      return { success: false, message: getFriendlyErrorMessage(err, "Network error reassigning leads.") };
     }
   };
 
@@ -445,15 +568,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ brandId, ...data }),
       });
-      const resData = await res.json();
-      if (!res.ok || !resData.success) {
-        return { success: false, error: resData.error || "Failed to save pseudonym." };
+      const resData = await safeParseResponseJson(res);
+      if (!res.ok || !resData?.success) {
+        return { success: false, error: await extractApiErrorMessage(res, "Failed to save pseudonym.", resData) };
       }
       await refreshCurrentUser();
       await refreshEmployees();
       return { success: true };
-    } catch {
-      return { success: false, error: "Network error saving pseudonym." };
+    } catch (err) {
+      return { success: false, error: getFriendlyErrorMessage(err, "Network error saving pseudonym.") };
     }
   };
 
@@ -465,14 +588,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(brandData),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Failed to create brand." };
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        return { success: false, error: await extractApiErrorMessage(res, "Failed to create brand.", data) };
       }
       await refreshBrands();
       return { success: true, brand: data.brand };
-    } catch {
-      return { success: false, error: "Network connection error." };
+    } catch (err) {
+      return { success: false, error: getFriendlyErrorMessage(err, "Network connection error.") };
     }
   };
 
@@ -529,14 +652,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Reject employee
   const rejectEmployee = async (userId: string) => {
     try {
-      await fetch(`/api/employees/${userId}`, {
+      const res = await fetch(`/api/employees/${userId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "reject" }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to decline staff application."));
+        return;
+      }
       await refreshEmployees();
-    } catch {
-      // fallback
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to decline staff application."));
     }
   };
 
@@ -544,7 +671,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const deleteEmployee = async (userId: string) => {
     const res = await fetch(`/api/employees/${userId}`, { method: "DELETE" });
     if (!res.ok) {
-      throw new Error("Failed to delete staff member");
+      throw new Error(await extractApiErrorMessage(res, "Failed to delete staff member."));
     }
     await refreshEmployees();
   };
@@ -552,14 +679,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Toggle user active / inactive status
   const toggleUserStatus = async (userId: string) => {
     try {
-      await fetch(`/api/employees/${userId}`, {
+      const res = await fetch(`/api/employees/${userId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "toggle_status" }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to update account status."));
+        return;
+      }
       await refreshEmployees();
-    } catch {
-      // fallback
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to update account status."));
     }
   };
 
@@ -573,17 +704,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   ) => {
     try {
-      await fetch(`/api/employees/${userId}`, {
+      const res = await fetch(`/api/employees/${userId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "update_persona", ...data }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to update persona settings."));
+        return;
+      }
       await refreshEmployees();
       if (currentUser?.id === userId) {
         await refreshCurrentUser();
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to update persona settings."));
     }
   };
 
@@ -598,9 +733,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      const resData = await res.json();
-      if (!res.ok || !resData.success) {
-        return { success: false, error: resData.error || "Failed to update staff member" };
+      const resData = await safeParseResponseJson(res);
+      if (!res.ok || !resData?.success) {
+        return {
+          success: false,
+          error: await extractApiErrorMessage(res, "Failed to update staff member.", resData),
+        };
       }
       // Realtime in-memory state update
       setUsers(prev =>
@@ -614,8 +752,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await refreshCurrentUser();
       }
       return { success: true, user: resData.user };
-    } catch (err: any) {
-      return { success: false, error: err?.message || "Network connection error" };
+    } catch (err) {
+      return {
+        success: false,
+        error: getFriendlyErrorMessage(err, "Network connection error while updating staff member."),
+      };
     }
   };
 
@@ -641,10 +782,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ brands: newBrands }),
     })
-      .then(res => {
-        if (res.ok) refreshBrands();
+      .then(async res => {
+        if (res.ok) {
+          refreshBrands();
+        } else {
+          toast.error(await extractApiErrorMessage(res, "Failed to save brand configuration."));
+        }
       })
-      .catch(() => {});
+      .catch(err => {
+        toast.error(getFriendlyErrorMessage(err, "Unable to save brand changes."));
+      });
   };
 
 
@@ -660,6 +807,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         createBrand,
         login,
         requestAccount,
+        createAgency,
         logout,
         refreshEmployees,
         refreshBrands,

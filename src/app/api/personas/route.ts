@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(req: NextRequest) {
   try {
@@ -76,10 +77,7 @@ export async function GET(req: NextRequest) {
       })),
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load personas" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API personas/route.ts", "Failed to load personas");
   }
 }
 
@@ -204,9 +202,6 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to save persona" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API personas/route.ts", "Failed to save persona");
   }
 }

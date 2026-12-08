@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { ChatSettings, BlacklistEntry, BrandChatConfig } from "@/types/radar";
 import { ToggleSwitch } from "@/components/common/ToggleSwitch";
 import { ConfirmModal } from "@/components/common/ConfirmModal";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   Eye,
   Globe,
@@ -187,8 +188,12 @@ export function ChatFloorSettingsTab() {
     setErrorMessage(null);
     try {
       const res = await fetch("/api/settings/chat");
-      const data = await res.json();
-      if (data.success && data.settings) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setErrorMessage(await extractApiErrorMessage(res, "Failed to load chat floor settings. Using defaults.", data));
+        return;
+      }
+      if (data.settings) {
         setSettings(data.settings);
         const tags = (data.settings.customDispositionTags || "")
           .split(",")
@@ -208,8 +213,8 @@ export function ChatFloorSettingsTab() {
       }
 
       fetchBlacklist();
-    } catch {
-      setErrorMessage("Failed to load chat floor settings. Using defaults.");
+    } catch (err) {
+      setErrorMessage(getFriendlyErrorMessage(err, "Failed to load chat floor settings. Using defaults."));
     } finally {
       setLoading(false);
     }
@@ -219,8 +224,8 @@ export function ChatFloorSettingsTab() {
     setBlacklistLoading(true);
     try {
       const res = await fetch("/api/radar/blacklist");
-      const data = await res.json();
-      if (data.success && data.blacklist) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data.blacklist) {
         setBlacklist(data.blacklist);
       }
     } catch {} finally {
@@ -261,13 +266,15 @@ export function ChatFloorSettingsTab() {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Save failed");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to save universal floor settings.", data));
+      }
 
       setUniversalSuccess("Universal sales floor settings saved successfully.");
       setTimeout(() => setUniversalSuccess(null), 4000);
     } catch (err: any) {
-      setErrorMessage(err.message || "Failed to save universal floor settings.");
+      setErrorMessage(getFriendlyErrorMessage(err, "Failed to save universal floor settings."));
     } finally {
       setSavingUniversal(false);
     }
@@ -291,13 +298,15 @@ export function ChatFloorSettingsTab() {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Brand save failed");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to save brand settings.", data));
+      }
 
       setBrandSuccess(`${activeBrand?.name || "Brand"} chat settings saved successfully.`);
       setTimeout(() => setBrandSuccess(null), 4000);
     } catch (err: any) {
-      setErrorMessage(err.message || "Failed to save brand settings.");
+      setErrorMessage(getFriendlyErrorMessage(err, "Failed to save brand settings."));
     } finally {
       setSavingBrand(false);
     }
@@ -333,8 +342,8 @@ export function ChatFloorSettingsTab() {
           notes: newBlacklistNotes.trim() || undefined,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setShowAddBlacklistModal(false);
         setNewIpAddress("");
         setNewEmailAddress("");
@@ -342,10 +351,10 @@ export function ChatFloorSettingsTab() {
         setAddBlacklistError(null);
         fetchBlacklist();
       } else {
-        setAddBlacklistError(data.error || "Failed to add blacklist entry.");
+        setAddBlacklistError(await extractApiErrorMessage(res, "Failed to add blacklist entry.", data));
       }
-    } catch {
-      setAddBlacklistError("Failed to communicate with blacklist service.");
+    } catch (err) {
+      setAddBlacklistError(getFriendlyErrorMessage(err, "Failed to communicate with blacklist service."));
     }
   };
 
@@ -357,12 +366,14 @@ export function ChatFloorSettingsTab() {
     if (!blacklistEntryToRemove) return;
     try {
       const res = await fetch(`/api/radar/blacklist?id=${blacklistEntryToRemove}`, { method: "DELETE" });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         fetchBlacklist();
+      } else {
+        setErrorMessage(await extractApiErrorMessage(res, "Failed to remove blacklist entry.", data));
       }
-    } catch {
-      // silently handle
+    } catch (err) {
+      setErrorMessage(getFriendlyErrorMessage(err, "Failed to remove blacklist entry."));
     } finally {
       setBlacklistEntryToRemove(null);
     }

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { notifyLeadEntertained } from "@/lib/notifications";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(
   request: NextRequest,
@@ -81,10 +82,7 @@ export async function GET(
       messages: formattedMessages,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load messages" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/[id]/messages/route.ts", "Failed to load messages");
   }
 }
 
@@ -352,9 +350,6 @@ export async function POST(
       ...(formattedJoinMessage ? { joinMessage: formattedJoinMessage } : {}),
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to send message" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/[id]/messages/route.ts", "Failed to send message");
   }
 }

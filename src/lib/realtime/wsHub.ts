@@ -1,4 +1,14 @@
 import type { WebSocket } from "ws";
+import { getCurrentTenantId } from "@/lib/tenantContext";
+
+const DEFAULT_TENANT_ID = "omni-tenant-01";
+
+function scopeRoomName(room: string, explicitTenantId?: string): string {
+  if (!room || room.startsWith("t:")) return room;
+  const tenantId = explicitTenantId || getCurrentTenantId();
+  if (!tenantId || tenantId === DEFAULT_TENANT_ID) return room;
+  return `t:${tenantId}:${room}`;
+}
 
 export type WsRole = "rep" | "visitor" | "system";
 
@@ -179,12 +189,13 @@ export class RealtimeWsHub {
    * Broadcast an event message to all sockets in a specific room
    */
   public broadcastToRoom<T = unknown>(room: string, type: string, payload: T): void {
-    const roomSet = this.rooms.get(room);
+    const scopedRoom = scopeRoomName(room);
+    const roomSet = this.rooms.get(scopedRoom);
     if (!roomSet || roomSet.size === 0) return;
 
     const message: WsEventMessage<T> = {
       type,
-      room,
+      room: scopedRoom,
       payload,
       timestamp: Date.now(),
     };
@@ -195,7 +206,7 @@ export class RealtimeWsHub {
         try {
           ws.send(serialized);
         } catch (err) {
-          console.error(`[WsHub] Failed to send message to socket in room ${room}:`, err);
+          console.error(`[WsHub] Failed to send message to socket in room ${scopedRoom}:`, err);
         }
       }
     }

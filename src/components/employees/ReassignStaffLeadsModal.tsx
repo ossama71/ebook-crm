@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { StaffUser } from "@/types/auth";
 import { useAuth } from "@/context/AuthContext";
+import { getFriendlyErrorMessage } from "@/lib/clientError";
 import {
   X,
   AlertTriangle,
@@ -56,7 +57,7 @@ export function ReassignStaffLeadsModal({
             onClose();
           }, 1200);
         } else {
-          setStatusMsg({ type: "error", text: res.message || "Failed to release leads." });
+          setStatusMsg({ type: "error", text: getFriendlyErrorMessage(res.message, "Failed to release leads.") });
         }
       } else {
         if (!selectedTargetId) {
@@ -77,12 +78,12 @@ export function ReassignStaffLeadsModal({
             onClose();
           }, 1200);
         } else {
-          setStatusMsg({ type: "error", text: res.message || "Failed to reassign leads." });
+          setStatusMsg({ type: "error", text: getFriendlyErrorMessage(res.message, "Failed to reassign leads.") });
         }
       }
-    } catch {
+    } catch (err) {
       setIsLoading(false);
-      setStatusMsg({ type: "error", text: "Unexpected network error." });
+      setStatusMsg({ type: "error", text: getFriendlyErrorMessage(err, "Unexpected network error.") });
     }
   };
 

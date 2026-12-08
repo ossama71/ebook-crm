@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { apiErrorResponse } from "@/lib/apiError";
 import {
   generateIndividualEmailWithAi,
   generateCampaignEmailTemplateWithAi,
@@ -181,12 +182,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : "Failed to generate email with AI",
-      },
-      { status: 400 }
-    );
+    return apiErrorResponse(error, "API ai/email/route.ts", "Failed to generate email with AI", 400);
   }
 }

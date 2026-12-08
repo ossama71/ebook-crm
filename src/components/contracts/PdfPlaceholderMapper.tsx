@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, MousePointerClick, X, Eye, Loader2 } from "lucide-react";
 import type { ContractPlaceholderField } from "@/types/contracts";
+import { getFriendlyErrorMessage } from "@/lib/clientError";
 
 interface PdfPlaceholderMapperProps {
   fileUrl: string;
@@ -63,7 +64,7 @@ export function PdfPlaceholderMapper({
         setCurrentPage(0);
       } catch (err) {
         if (!cancelled) {
-          setPdfError(err instanceof Error ? err.message : "Failed to render PDF preview");
+          setPdfError(getFriendlyErrorMessage(err, "Failed to render PDF preview."));
         }
       } finally {
         if (!cancelled) setIsLoadingPdf(false);
@@ -94,7 +95,7 @@ export function PdfPlaceholderMapper({
         await page.render({ canvasContext: ctx, viewport }).promise;
       } catch (err) {
         if (!cancelled) {
-          setPdfError(err instanceof Error ? err.message : "Failed to render page");
+          setPdfError(getFriendlyErrorMessage(err, "Failed to render PDF page."));
         }
       }
     };

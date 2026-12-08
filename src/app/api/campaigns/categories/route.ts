@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET() {
   try {
@@ -47,10 +48,7 @@ export async function GET() {
       })),
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load campaign categories" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/categories/route.ts", "Failed to load campaign categories");
   }
 }
 
@@ -99,9 +97,6 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create campaign category" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/categories/route.ts", "Failed to create campaign category");
   }
 }

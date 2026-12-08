@@ -4,6 +4,7 @@ import { getSessionUser } from "@/lib/auth";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import { sanitizePackageItems, sumPackageItems } from "@/types/packages";
+import { apiErrorResponse } from "@/lib/apiError";
 
 function escapeHtml(text: string): string {
   return String(text)
@@ -38,10 +39,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ success: true, paymentLinks });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load payment links" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API payments/route.ts", "Failed to load payment links");
   }
 }
 
@@ -107,7 +105,11 @@ export async function POST(request: NextRequest) {
 
     const referenceCode = `PAY-${Math.floor(100000 + Math.random() * 900000)}`;
     const origin = request.nextUrl?.origin || "http://localhost:3000";
-    const paymentUrl = `${origin}/pay/${referenceCode}`;
+    const tenantSuffix =
+      sessionUser.tenantId && sessionUser.tenantId !== "omni-tenant-01"
+        ? `?t=${encodeURIComponent(sessionUser.tenantId)}`
+        : "";
+    const paymentUrl = `${origin}/pay/${referenceCode}${tenantSuffix}`;
     const finalTitle =
       String(title || "").trim() ||
       `${paymentType === "full" ? "Full Payment" : "Project Deposit"} — ${effectiveBrandName}`;
@@ -285,9 +287,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, paymentLink: created });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create payment link" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API payments/route.ts", "Failed to create payment link");
   }
 }

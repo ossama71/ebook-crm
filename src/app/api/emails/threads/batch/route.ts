@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(request: NextRequest) {
   try {
@@ -49,9 +50,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, count: threadIds.length });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Batch operation failed" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/threads/batch/route.ts", "Batch operation failed");
   }
 }

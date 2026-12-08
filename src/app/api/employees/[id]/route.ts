@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, invalidateSessionUserCache } from "@/lib/auth";
+import { linkUserEmailToTenant } from "@/lib/masterDb";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function PATCH(
   req: NextRequest,
@@ -69,6 +71,8 @@ export async function PATCH(
         });
       }
 
+      await linkUserEmailToTenant(updated.loginEmail, sessionUser.tenantId || "omni-tenant-01", updated.username || undefined);
+      invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
       return NextResponse.json({ success: true, user: updated });
     }
 
@@ -89,6 +93,7 @@ export async function PATCH(
         },
       });
 
+      invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
       return NextResponse.json({ success: true, user: updated });
     }
 
@@ -111,6 +116,7 @@ export async function PATCH(
         data: { isActive: !target.isActive },
       });
 
+      invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
       return NextResponse.json({ success: true, user: updated });
     }
 
@@ -173,6 +179,7 @@ export async function PATCH(
         },
       });
 
+      invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
       return NextResponse.json({ success: true, user: updated });
     }
 
@@ -328,12 +335,11 @@ export async function PATCH(
       },
     });
 
+    await linkUserEmailToTenant(updated.loginEmail, sessionUser.tenantId || "omni-tenant-01");
+    invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
     return NextResponse.json({ success: true, user: updated });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Update failed" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API employees/[id]/route.ts", "Update failed");
   }
 }
 
@@ -352,12 +358,10 @@ export async function DELETE(
 
     const { id } = await params;
     await prisma.user.delete({ where: { id } });
+    invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
 
     return NextResponse.json({ success: true, message: "Staff member deleted successfully." });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Deletion failed" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API employees/[id]/route.ts", "Deletion failed");
   }
 }

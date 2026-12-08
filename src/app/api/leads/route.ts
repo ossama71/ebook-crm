@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
+import { apiErrorResponse } from "@/lib/apiError";
 import {
   resolveStructuredAttribution,
   recordLeadInteraction,
@@ -65,10 +66,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ success: true, leads });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load leads" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API leads/route.ts", "Failed to load leads");
   }
 }
 
@@ -634,9 +632,6 @@ export async function POST(request: NextRequest) {
       lead: createdLead,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create lead" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API leads/route.ts", "Failed to create lead");
   }
 }

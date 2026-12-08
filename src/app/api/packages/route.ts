@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { sanitizePackageItems, sumPackageItems, type PackageLineItem } from "@/types/packages";
+import { apiErrorResponse } from "@/lib/apiError";
 
 function mapDbPackage(pkg: any) {
   let items: PackageLineItem[] = [];
@@ -33,10 +34,7 @@ export async function GET() {
       packages: rows.map(mapDbPackage),
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load packages" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API packages/route.ts", "Failed to load packages");
   }
 }
 
@@ -83,9 +81,6 @@ export async function POST(request: NextRequest) {
       package: mapDbPackage(created),
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create package" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API packages/route.ts", "Failed to create package");
   }
 }

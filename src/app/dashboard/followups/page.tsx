@@ -18,6 +18,7 @@ import {
   mapDbLeadToNegotiationLead,
 } from "@/utils/leadStorage";
 import { useRealtime } from "@/context/RealtimeContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { useToast } from "@/context/ToastContext";
 import { LogFollowupModal, ScheduleFollowupPayload } from "@/components/radar/LogFollowupModal";
 import { NegotiationTimelineModal } from "@/components/radar/NegotiationTimelineModal";
@@ -128,21 +129,21 @@ export default function FollowupsPage() {
     setFetchError(null);
     try {
       const res = await fetch("/api/leads");
+      const data = await safeParseResponseJson(res);
       if (!res.ok) {
-        throw new Error(`Failed to load leads from server (HTTP ${res.status})`);
+        throw new Error(await extractApiErrorMessage(res, "Failed to load leads from server.", data));
       }
-      const data = await res.json();
-      if (data.success && Array.isArray(data.leads)) {
+      if (data?.success && Array.isArray(data.leads)) {
         const dbLeads: NegotiationLead[] = data.leads.map(mapDbLeadToNegotiationLead);
 
         saveStoredNegotiationLeads(dbLeads);
         setNegotiations(dbLeads);
-      } else if (data.error) {
-        throw new Error(data.error);
+      } else if (data?.error) {
+        throw new Error(getFriendlyErrorMessage(data.error, "Failed to load negotiations from server."));
       }
     } catch (err: any) {
       console.error("Failed to load leads from DB:", err);
-      setFetchError(err.message || "Failed to load negotiations from server");
+      setFetchError(getFriendlyErrorMessage(err, "Failed to load negotiations from server."));
     } finally {
       setIsLoading(false);
     }
@@ -400,11 +401,15 @@ export default function FollowupsPage() {
     }
 
     try {
-      await fetch(`/api/leads/${leadId}`, {
+      const res = await fetch(`/api/leads/${leadId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patchBody),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to update lead stage."));
+        return;
+      }
 
       setNegotiations(prev => {
         const next = prev.map(l => {
@@ -456,13 +461,14 @@ export default function FollowupsPage() {
       });
     } catch (err) {
       console.error("Failed to move lead stage:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to update lead stage."));
     }
   };
 
   // Quick Mark Closed-Won Handler
   const handleQuickMarkWon = async (lead: NegotiationLead) => {
     try {
-      await fetch(`/api/leads/${lead.id}`, {
+      const res = await fetch(`/api/leads/${lead.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -470,6 +476,10 @@ export default function FollowupsPage() {
           followupSlaDeadline: null,
         }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to mark lead Closed-Won."));
+        return;
+      }
 
       setNegotiations(prev => {
         const next = prev.map(l => {
@@ -504,6 +514,7 @@ export default function FollowupsPage() {
       });
     } catch (err) {
       console.error("Failed to mark won:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to mark lead Closed-Won."));
     }
   };
 
@@ -519,7 +530,7 @@ export default function FollowupsPage() {
     expectedPurchaseNote: string
   ) => {
     try {
-      await fetch(`/api/leads/${leadId}`, {
+      const res = await fetch(`/api/leads/${leadId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -529,6 +540,10 @@ export default function FollowupsPage() {
           expectedPurchaseNote: expectedPurchaseNote || undefined,
         }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to snooze lead."));
+        return;
+      }
 
       setNegotiations(prev => {
         const next = prev.map(l =>
@@ -547,6 +562,7 @@ export default function FollowupsPage() {
       });
     } catch (err) {
       console.error("Failed to snooze lead:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to snooze lead."));
     }
   };
 
@@ -574,9 +590,9 @@ export default function FollowupsPage() {
           handOffNotes: notesText || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.lead) {
-        toast.error(data.error || "Failed to send lead to Lead Pool");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success || !data?.lead) {
+        toast.error(await extractApiErrorMessage(res, "Failed to send lead to Lead Pool.", data));
         return;
       }
 
@@ -596,7 +612,7 @@ export default function FollowupsPage() {
       setPoolHandOffNotes("");
     } catch (err) {
       console.error("Failed to send lead to Lead Pool:", err);
-      toast.error("Failed to send lead to Lead Pool");
+      toast.error(getFriendlyErrorMessage(err, "Failed to send lead to Lead Pool."));
     } finally {
       setIsReleasingToPool(false);
     }
@@ -622,8 +638,8 @@ export default function FollowupsPage() {
           },
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success && data.lead) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data?.lead) {
         const mapped = mapDbLeadToNegotiationLead(data.lead);
         setNegotiations((prev) => {
           const next = prev.map((item) => (item.id === leadId ? mapped : item));
@@ -632,11 +648,11 @@ export default function FollowupsPage() {
         });
         toast.success("Follow-up reminder scheduled");
       } else {
-        toast.error(data.error || "Failed to schedule follow-up");
+        toast.error(await extractApiErrorMessage(res, "Failed to schedule follow-up.", data));
       }
     } catch (err) {
       console.error("Failed to persist scheduled follow-up:", err);
-      toast.error("Failed to schedule follow-up");
+      toast.error(getFriendlyErrorMessage(err, "Failed to schedule follow-up."));
     }
   };
 
@@ -652,8 +668,8 @@ export default function FollowupsPage() {
           ...(resolvedStepId ? { completeFollowupStepId: resolvedStepId } : { markExistingScheduledDone: true }),
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success && data.lead) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data?.lead) {
         const mapped = mapDbLeadToNegotiationLead(data.lead);
         setNegotiations((prev) => {
           const next = prev.map((item) => (item.id === leadId ? mapped : item));
@@ -661,10 +677,12 @@ export default function FollowupsPage() {
           return next;
         });
         toast.success("Follow-up reminder marked completed");
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to update reminder.", data));
       }
     } catch (err) {
       console.error("Failed to mark follow-up completed:", err);
-      toast.error("Failed to update reminder");
+      toast.error(getFriendlyErrorMessage(err, "Failed to update reminder."));
     }
   };
 
@@ -1338,9 +1356,9 @@ export default function FollowupsPage() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(newLeadRecord),
               });
-              const data = await res.json();
-              if (!res.ok || !data.success || !data.lead) {
-                toast.error(data.error || "Failed to create lead");
+              const data = await safeParseResponseJson(res);
+              if (!res.ok || !data?.success || !data?.lead) {
+                toast.error(await extractApiErrorMessage(res, "Failed to create lead.", data));
                 return;
               }
               const mapped = mapDbLeadToNegotiationLead(data.lead);
@@ -1365,7 +1383,7 @@ export default function FollowupsPage() {
               }
             } catch (err) {
               console.error("Failed to create lead:", err);
-              toast.error("Failed to create lead");
+              toast.error(getFriendlyErrorMessage(err, "Failed to create lead."));
             }
           }}
         />
@@ -1389,9 +1407,9 @@ export default function FollowupsPage() {
                   visitorId: editingLead.visitorId,
                 }),
               });
-              const data = await res.json();
-              if (!res.ok || !data.success || !data.lead) {
-                toast.error(data.error || "Failed to update lead");
+              const data = await safeParseResponseJson(res);
+              if (!res.ok || !data?.success || !data?.lead) {
+                toast.error(await extractApiErrorMessage(res, "Failed to update lead.", data));
                 return;
               }
               const mapped = mapDbLeadToNegotiationLead(data.lead);
@@ -1414,7 +1432,7 @@ export default function FollowupsPage() {
               setEditingLead(null);
             } catch (err) {
               console.error("Failed to update lead:", err);
-              toast.error("Failed to update lead");
+              toast.error(getFriendlyErrorMessage(err, "Failed to update lead."));
             }
           }}
         />

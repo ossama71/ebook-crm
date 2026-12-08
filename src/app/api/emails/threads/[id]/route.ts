@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(
   request: NextRequest,
@@ -23,10 +24,7 @@ export async function GET(
 
     return NextResponse.json({ success: true, thread });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load thread" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/threads/[id]/route.ts", "Failed to load thread");
   }
 }
 
@@ -49,10 +47,7 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, thread: updated });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update thread" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/threads/[id]/route.ts", "Failed to update thread");
   }
 }
 
@@ -92,9 +87,6 @@ export async function DELETE(
     await prisma.emailThread.delete({ where: { id } });
     return NextResponse.json({ success: true, message: "Thread permanently deleted" });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete thread" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/threads/[id]/route.ts", "Failed to delete thread");
   }
 }

@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { useToast } from "@/context/ToastContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   Mail,
   Server,
@@ -175,6 +177,7 @@ export function EmailSettingsTab() {
 
   // Brand SMTP Override Modal State
   const [editingBrandAccount, setEditingBrandAccount] = useState<BrandEmailAccount | null>(null);
+  const toast = useToast();
 
   // Fetch Settings
   useEffect(() => {
@@ -182,25 +185,26 @@ export function EmailSettingsTab() {
       try {
         setLoading(true);
         const res = await fetch("/api/settings/email");
-        if (!res.ok) throw new Error("Failed to load email settings");
-        const data = await res.json();
-        if (data.success) {
-          setSettings(data.settings);
-          setBrands(data.brands || []);
-          setBrandAccounts(data.brandAccounts || {});
-          if (data.brands?.length > 0) {
-            setTestBrandId(data.brands[0].id);
-          }
+        const data = await safeParseResponseJson(res);
+        if (!res.ok || !data?.success) {
+          throw new Error(await extractApiErrorMessage(res, "Failed to load email settings.", data));
+        }
+        setSettings(data.settings);
+        setBrands(data.brands || []);
+        setBrandAccounts(data.brandAccounts || {});
+        if (data.brands?.length > 0) {
+          setTestBrandId(data.brands[0].id);
         }
       } catch (err: any) {
         console.error("Error loading email settings:", err);
+        toast.error(getFriendlyErrorMessage(err, "Unable to load email settings."));
       } finally {
         setLoading(false);
       }
     }
 
     loadEmailSettings();
-  }, []);
+  }, [toast]);
 
   // Save Settings
   const handleSaveSettings = async () => {
@@ -212,15 +216,15 @@ export function EmailSettingsTab() {
         body: JSON.stringify(settings),
       });
 
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setToastMessage("✓ Outbound email infrastructure settings saved successfully!");
         setTimeout(() => setToastMessage(null), 3500);
       } else {
-        alert(data.error || "Failed to save settings");
+        toast.error(await extractApiErrorMessage(res, "Failed to save email settings.", data));
       }
     } catch (err: any) {
-      alert("Network error saving email settings");
+      toast.error(getFriendlyErrorMessage(err, "Unable to save email settings right now."));
     } finally {
       setSaving(false);
     }
@@ -240,8 +244,8 @@ export function EmailSettingsTab() {
         }),
       });
 
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setBrandAccounts(prev => ({
           ...prev,
           [editingBrandAccount.brandId]: data.brandAccount,
@@ -250,10 +254,10 @@ export function EmailSettingsTab() {
         setToastMessage(`✓ ${editingBrandAccount.brandName} email configuration updated!`);
         setTimeout(() => setToastMessage(null), 3500);
       } else {
-        alert(data.error || "Failed to save brand account");
+        toast.error(await extractApiErrorMessage(res, "Failed to save brand email account.", data));
       }
-    } catch {
-      alert("Network error updating brand account");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to update brand email account."));
     } finally {
       setSaving(false);
     }
@@ -294,17 +298,30 @@ export function EmailSettingsTab() {
         }),
       });
 
-      const data = await res.json();
-      setTestDiagnostics(data.diagnostics || []);
-      setTestSuccess(data.success);
-      setTestLatency(data.latencyMs || null);
+      const data = await safeParseResponseJson(res);
+      if (!res.ok && !data?.diagnostics?.length) {
+        const msg = await extractApiErrorMessage(res, "SMTP diagnostic test failed.", data);
+        setTestSuccess(false);
+        setTestDiagnostics([
+          {
+            step: "SMTP Server Check",
+            status: "error",
+            message: msg,
+            timestamp: new Date().toLocaleTimeString(),
+          },
+        ]);
+        return;
+      }
+      setTestDiagnostics(data?.diagnostics || []);
+      setTestSuccess(Boolean(data?.success));
+      setTestLatency(data?.latencyMs || null);
     } catch (err: any) {
       setTestSuccess(false);
       setTestDiagnostics([
         {
           step: "Network Exception",
           status: "error",
-          message: err?.message || "Failed to contact diagnostic test server",
+          message: getFriendlyErrorMessage(err, "Failed to contact diagnostic test server."),
           timestamp: new Date().toLocaleTimeString(),
         },
       ]);

@@ -22,6 +22,7 @@ import {
 } from "@/lib/taxonomies";
 import { broadcastTaxonomiesUpdated } from "@/hooks/useTaxonomies";
 import { ConfirmModal } from "@/components/common/ConfirmModal";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   BookOpen,
   Plus,
@@ -196,8 +197,12 @@ export function LeadIntakeTaxonomiesTab({ isOwner = true }: { isOwner?: boolean 
     setErrorMessage(null);
     try {
       const res = await fetch("/api/settings/chat");
-      const data = await res.json();
-      if (data.success && data.settings) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setErrorMessage(await extractApiErrorMessage(res, "Failed to load custom taxonomies from server. Using local defaults.", data));
+        return;
+      }
+      if (data.settings) {
         setGenres(parseGenres(data.settings.customGenres));
         setFormats(parsePublishingFormats(data.settings.customPublishingFormats));
         setPlatforms(parsePublishingPlatforms(data.settings.customPublishingPlatforms));
@@ -207,8 +212,8 @@ export function LeadIntakeTaxonomiesTab({ isOwner = true }: { isOwner?: boolean 
         setPipelineStages(parsePipelineStages(data.settings.customPipelineStages));
       }
       setHasUnsavedChanges(false);
-    } catch {
-      setErrorMessage("Failed to load custom taxonomies from server. Using local defaults.");
+    } catch (err) {
+      setErrorMessage(getFriendlyErrorMessage(err, "Failed to load custom taxonomies from server. Using local defaults."));
     } finally {
       setLoading(false);
     }
@@ -238,15 +243,15 @@ export function LeadIntakeTaxonomiesTab({ isOwner = true }: { isOwner?: boolean 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ customGenres: nextGenresJson }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setSuccessMessage(actionNotice);
         setTimeout(() => setSuccessMessage(null), 3000);
       } else {
-        setErrorMessage(data.error || "Failed to save genre change to server.");
+        setErrorMessage(await extractApiErrorMessage(res, "Failed to save genre change to server.", data));
       }
-    } catch {
-      setErrorMessage("Network error while saving genres.");
+    } catch (err) {
+      setErrorMessage(getFriendlyErrorMessage(err, "Unable to save genres right now."));
     } finally {
       setGenreSaving(false);
     }
@@ -273,8 +278,8 @@ export function LeadIntakeTaxonomiesTab({ isOwner = true }: { isOwner?: boolean 
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setHasUnsavedChanges(false);
         setSuccessMessage(
           isOwner
@@ -283,10 +288,10 @@ export function LeadIntakeTaxonomiesTab({ isOwner = true }: { isOwner?: boolean 
         );
         setTimeout(() => setSuccessMessage(null), 3500);
       } else {
-        setErrorMessage(data.error || "Failed to save settings to server.");
+        setErrorMessage(await extractApiErrorMessage(res, "Failed to save settings to server.", data));
       }
-    } catch {
-      setErrorMessage("Network error while saving settings.");
+    } catch (err) {
+      setErrorMessage(getFriendlyErrorMessage(err, "Unable to save settings right now."));
     } finally {
       setSaving(false);
     }

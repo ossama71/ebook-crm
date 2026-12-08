@@ -5,6 +5,7 @@ import { NegotiationLead, InteractionType } from "@/types/radar";
 import { useAuth } from "@/context/AuthContext";
 import { Calendar, Check, Loader2, Building2, UserCheck, Sparkles, Clock } from "lucide-react";
 import { formatClientLocalTime } from "@/utils/timezoneWindow";
+import { getFriendlyErrorMessage } from "@/lib/clientError";
 
 export type UniversalChannel =
   | "Phone Call"
@@ -391,7 +392,7 @@ export function UniversalInteractionForm({
         occurredAt: occurredAt ? new Date(occurredAt).toISOString() : undefined,
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to save interaction");
+      setErrorMsg(getFriendlyErrorMessage(err, "Failed to save interaction."));
     } finally {
       setIsSubmitting(false);
     }

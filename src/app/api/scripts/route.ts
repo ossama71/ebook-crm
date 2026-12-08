@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET() {
   try {
@@ -20,10 +21,7 @@ export async function GET() {
       scripts,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load scripts" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API scripts/route.ts", "Failed to load scripts");
   }
 }
 
@@ -59,10 +57,7 @@ export async function POST(request: NextRequest) {
       script,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create script" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API scripts/route.ts", "Failed to create script");
   }
 }
 
@@ -99,10 +94,7 @@ export async function PUT(request: NextRequest) {
       script: updated,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update script" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API scripts/route.ts", "Failed to update script");
   }
 }
 
@@ -134,9 +126,6 @@ export async function DELETE(request: NextRequest) {
       message: "Script deleted",
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete script" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API scripts/route.ts", "Failed to delete script");
   }
 }

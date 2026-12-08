@@ -7,17 +7,17 @@ import { useAuth } from "@/context/AuthContext";
 import { useTabNavigation } from "@/context/TabNavigationContext";
 import { useRadarNotifications } from "@/context/RadarNotificationContext";
 import { UserRole } from "@/types/auth";
-import { SellerPersonaModal } from "@/components/employees/SellerPersonaModal";
 import { isAudioReady, subscribeAudioReady, unlockAudioManually } from "@/utils/audioAlerts";
+import { SAAS_NAME } from "@/lib/branding";
+import { PublishFlowMark } from "@/components/common/PublishFlowLogo";
 import {
   Users,
   MessageSquare,
   CalendarClock,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   LogOut,
-  UserCheck,
+  Loader2,
   Sparkles,
   Crown,
   Shield,
@@ -49,10 +49,9 @@ export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const { navigateToTab, isTabActive } = useTabNavigation();
-  const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [isPersonaModalOpen, setIsPersonaModalOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [soundReady, setSoundReady] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
 
   useEffect(() => {
     setMounted(true);
@@ -203,12 +202,10 @@ export function Sidebar() {
       <div className="px-3 py-[clamp(6px,1.1vh,12px)] border-b border-slate-100 flex items-center justify-between shrink-0">
         {!collapsed ? (
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-[clamp(26px,3.8vh,32px)] h-[clamp(26px,3.8vh,32px)] rounded-xl bg-gradient-to-tr from-indigo-600 to-sky-500 flex items-center justify-center shadow-md shadow-indigo-500/20 text-white font-black text-xs shrink-0">
-              OP
-            </div>
+            <PublishFlowMark size={30} />
             <div className="min-w-0 truncate">
               <span className="font-extrabold text-sm tracking-tight text-slate-900 block leading-none truncate">
-                OmniPublish
+                {SAAS_NAME}
               </span>
               <span className="text-[10px] text-slate-400 font-medium truncate block mt-0.5">
                 {agencyName}
@@ -219,10 +216,10 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => setCollapsed(false)}
-            className="w-[clamp(26px,3.8vh,32px)] h-[clamp(26px,3.8vh,32px)] rounded-xl bg-gradient-to-tr from-indigo-600 to-sky-500 flex items-center justify-center shadow-md shadow-indigo-500/20 text-white font-black text-xs mx-auto cursor-pointer hover:ring-2 hover:ring-indigo-400/40 transition"
+            className="mx-auto cursor-pointer hover:ring-2 hover:ring-indigo-400/40 rounded-xl transition"
             title="Expand sidebar"
           >
-            OP
+            <PublishFlowMark size={30} />
           </button>
         )}
 
@@ -346,19 +343,18 @@ export function Sidebar() {
         </div>
       )}
 
-      {/* 3. Bottom Section: Logged-in User Account Card & Profile Menu */}
+      {/* 3. Bottom Section: Clean Account Row & Direct Sign Out */}
       {mounted && currentUser ? (
-        <div className="px-2 py-[clamp(4px,0.9vh,10px)] border-t border-slate-100 relative shrink-0">
-          <button
-            type="button"
-            onClick={() => setUserMenuOpen(!userMenuOpen)}
-            className={`w-full flex items-center gap-2.5 p-1 rounded-2xl hover:bg-slate-100 transition cursor-pointer text-left ${
+        <div className="px-2 py-[clamp(6px,1vh,10px)] border-t border-slate-100 shrink-0 space-y-1.5">
+          <div
+            className={`flex items-center gap-2.5 px-1.5 py-1 rounded-xl ${
               collapsed ? "justify-center" : ""
-            } ${
-              userMenuOpen ? "bg-slate-100" : ""
             }`}
           >
-            <div className="w-[clamp(26px,3.8vh,32px)] h-[clamp(26px,3.8vh,32px)] rounded-full bg-gradient-to-tr from-indigo-600 to-sky-500 text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-2xs">
+            <div
+              className="w-[clamp(26px,3.6vh,30px)] h-[clamp(26px,3.6vh,30px)] rounded-full bg-gradient-to-tr from-indigo-600 to-sky-500 text-white flex items-center justify-center text-[11px] font-bold shrink-0 shadow-2xs"
+              title={currentUser.realFullName}
+            >
               {currentUser.realFullName
                 .split(" ")
                 .map(n => n[0])
@@ -367,89 +363,40 @@ export function Sidebar() {
             </div>
 
             {!collapsed && (
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900 text-xs truncate">
-                    {currentUser.realFullName}
-                  </span>
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                </div>
-                <div className="flex items-center gap-1.5 mt-0.5">
-                  {getRoleBadge(currentUser.role)}
-                  <span className="text-[10px] text-slate-400 font-mono truncate">
-                    {currentUser.westernPersonaName || "No alias"}
-                  </span>
-                </div>
+              <div className="flex-1 min-w-0 flex items-center justify-between gap-1.5">
+                <span className="font-bold text-slate-900 text-xs truncate">
+                  {currentUser.realFullName}
+                </span>
+                {getRoleBadge(currentUser.role)}
               </div>
             )}
+          </div>
+
+          <button
+            type="button"
+            disabled={isSigningOut}
+            onClick={async () => {
+              if (isSigningOut) return;
+              setIsSigningOut(true);
+              await logout();
+              if (typeof window !== "undefined") {
+                window.location.replace("/login");
+              } else {
+                router.replace("/login");
+              }
+            }}
+            title="Sign Out"
+            className={`w-full flex items-center rounded-xl text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200/80 font-bold transition cursor-pointer text-xs disabled:opacity-70 disabled:cursor-wait ${
+              collapsed ? "justify-center p-2" : "px-2.5 py-1.5 gap-2"
+            }`}
+          >
+            {isSigningOut ? (
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+            ) : (
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+            )}
+            {!collapsed && <span>{isSigningOut ? "Signing out..." : "Sign Out"}</span>}
           </button>
-
-          {/* User Popover Menu (Opens Above the user card) */}
-          {userMenuOpen && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
-              <div
-                className={`absolute bottom-full mb-2 bg-white border border-slate-200 shadow-2xl rounded-2xl p-2 z-50 text-xs animate-in fade-in slide-in-from-bottom-2 ${
-                  collapsed ? "left-14 w-64" : "left-2 right-2 w-64"
-                }`}
-              >
-                {/* User Info Header */}
-                <div className="p-2 border-b border-slate-100">
-                  <p className="font-bold text-slate-900">{currentUser.realFullName}</p>
-                  <p className="text-[11px] text-slate-500 font-mono truncate">
-                    {currentUser.loginEmail}
-                  </p>
-                  <div className="mt-1 flex items-center gap-1.5">
-                    {getRoleBadge(currentUser.role)}
-                    <span className="text-[10px] text-indigo-600 font-medium truncate">
-                      Persona: {currentUser.westernPersonaName || "Not configured"}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Self-service Persona Setup Button */}
-                {currentUser.role !== "marketer" && (
-                  <div className="pt-1.5 px-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsPersonaModalOpen(true);
-                        setUserMenuOpen(false);
-                      }}
-                      className="w-full text-left px-2.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold transition flex items-center gap-2 cursor-pointer border border-indigo-100 text-xs"
-                    >
-                      <UserCheck className="w-4 h-4 text-indigo-600 shrink-0" />
-                      <div className="truncate">
-                        <span>My Sales Persona & DID</span>
-                        <span className="block text-[10px] text-indigo-500 font-normal truncate">
-                          {currentUser.westernPersonaName
-                            ? `${currentUser.westernPersonaName} (${currentUser.virtualPhoneDid || "No DID"})`
-                            : "Click to set up alias & phone"}
-                        </span>
-                      </div>
-                    </button>
-                  </div>
-                )}
-
-
-                {/* Sign Out */}
-                <div className="pt-2 mt-2 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      logout();
-                      setUserMenuOpen(false);
-                      router.push("/login");
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-xl text-rose-600 hover:bg-rose-50 font-bold transition flex items-center gap-2 cursor-pointer text-xs"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>Sign Out</span>
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
         </div>
       ) : (
         <div className="p-2.5 border-t border-slate-100">
@@ -463,15 +410,6 @@ export function Sidebar() {
             )}
           </div>
         </div>
-      )}
-
-      {/* Western Persona Modal */}
-      {currentUser && (
-        <SellerPersonaModal
-          user={currentUser}
-          isOpen={isPersonaModalOpen}
-          onClose={() => setIsPersonaModalOpen(false)}
-        />
       )}
     </aside>
   );

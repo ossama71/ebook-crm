@@ -32,6 +32,7 @@ import {
   isRichCardAttachment,
 } from "@/lib/chatCards";
 import { getVisitorDisplayName, isVisitorLead } from "@/utils/visitorUtils";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { resolveBrandColor, hexToRgba, getContrastTextColor } from "@/utils/brandColorUtils";
 import { formatRepFromStaffList } from "@/utils/repDisplay";
 import { ChatMessageSkeleton, ErrorStateCard } from "@/components/common/Skeleton";
@@ -382,9 +383,9 @@ export function SalesChatArena({
     let isMounted = true;
     setIsLoadingPastSessions(true);
     fetch(`/api/radar/visitors/${visitor.id}/history`)
-      .then(r => r.json())
+      .then(r => safeParseResponseJson(r))
       .then(data => {
-        if (isMounted && data.success && Array.isArray(data.pastSessions)) {
+        if (isMounted && data?.success && Array.isArray(data.pastSessions)) {
           setPastVisitorSessions(data.pastSessions);
         }
       })
@@ -416,10 +417,10 @@ export function SalesChatArena({
         showNotice("Visitor & IP blacklisted from chat floor");
         if (onCloseChat) onCloseChat();
       } else {
-        showNotice("Failed to blacklist visitor");
+        showNotice(await extractApiErrorMessage(res, "Failed to blacklist visitor."));
       }
-    } catch {
-      showNotice("Failed to blacklist visitor");
+    } catch (err) {
+      showNotice(getFriendlyErrorMessage(err, "Failed to blacklist visitor."));
     } finally {
       setIsBanning(false);
     }

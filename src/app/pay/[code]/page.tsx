@@ -1,18 +1,30 @@
 import React from "react";
 import { prisma } from "@/lib/prisma";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 import { CreditCard, CheckCircle2, Clock, XCircle, Building2, ShieldCheck } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
 export default async function PublicPaymentLinkPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ code: string }>;
+  searchParams?: Promise<{ t?: string; tenant?: string }>;
 }) {
   const { code } = await params;
-  const record = await prisma.paymentLinkRecord
-    .findUnique({ where: { referenceCode: code } })
-    .catch(() => null);
+  const sp = searchParams ? await searchParams : {};
+  const tenantHint = sp?.t || sp?.tenant || null;
+
+  const { record, brand } = await withResolvedTenant(tenantHint, async () => {
+    const foundRecord = await prisma.paymentLinkRecord
+      .findUnique({ where: { referenceCode: code } })
+      .catch(() => null);
+    const foundBrand = foundRecord?.brandId
+      ? await prisma.brand.findUnique({ where: { id: foundRecord.brandId } }).catch(() => null)
+      : null;
+    return { record: foundRecord, brand: foundBrand };
+  });
 
   if (!record) {
     return (
@@ -28,9 +40,6 @@ export default async function PublicPaymentLinkPage({
     );
   }
 
-  const brand = record.brandId
-    ? await prisma.brand.findUnique({ where: { id: record.brandId } }).catch(() => null)
-    : null;
   const accent = brand?.primaryColor || "#0f172a";
 
   let lineItems: Array<{ id?: string; service: string; description?: string; price: number }> = [];

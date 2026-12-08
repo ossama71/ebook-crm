@@ -32,6 +32,7 @@ import { resolveBrandColor, hexToRgba } from "@/utils/brandColorUtils";
 import { useToast } from "@/context/ToastContext";
 import { useRadarNotifications } from "@/context/RadarNotificationContext";
 import { useRealtime } from "@/context/RealtimeContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   MessageSquare,
   Zap,
@@ -292,12 +293,12 @@ export default function RadarPage() {
     try {
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       const res = await fetch("/api/radar/visitors");
+      const data = await safeParseResponseJson(res);
       if (!res.ok) {
-        setVisitorsError(`Radar sync paused (HTTP status ${res.status}).`);
+        setVisitorsError(await extractApiErrorMessage(res, "Unable to sync floor visitors right now.", data));
         return;
       }
-      const data = await res.json();
-      if (data.success && Array.isArray(data.visitors)) {
+      if (data?.success && Array.isArray(data.visitors)) {
         setVisitorsError(null);
         const fetchedVisitors: LiveVisitor[] = data.visitors;
         setVisitors(fetchedVisitors);
@@ -478,7 +479,7 @@ export default function RadarPage() {
 
         isInitialMessagesFetchRef.current = false;
       } else {
-        setVisitorsError(data.error || "Unable to sync floor visitors.");
+        setVisitorsError(await extractApiErrorMessage(res, "Unable to sync floor visitors.", data));
       }
     } catch (err: any) {
       const isNetworkDrop =
@@ -491,7 +492,7 @@ export default function RadarPage() {
         console.warn("Live chat radar polling re-establishing connection...");
       } else {
         console.error("Failed to fetch live visitors:", err);
-        setVisitorsError(err?.message || "Network error connecting to live chat radar.");
+        setVisitorsError(getFriendlyErrorMessage(err, "Unable to connect to live chat radar."));
       }
     } finally {
       isFetchingVisitorsRef.current = false;
@@ -527,14 +528,15 @@ export default function RadarPage() {
     try {
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       const res = await fetch(`/api/radar/visitors/${visitorId}/messages`);
+      const data = await safeParseResponseJson(res);
       if (!res.ok) {
         if (!isSilent) {
-          setMessagesErrors(prev => ({ ...prev, [visitorId]: `Could not load messages (status ${res.status}).` }));
+          const msg = await extractApiErrorMessage(res, "Could not load chat messages.", data);
+          setMessagesErrors(prev => ({ ...prev, [visitorId]: msg }));
         }
         return;
       }
-      const data = await res.json();
-      if (data.success && Array.isArray(data.messages)) {
+      if (data?.success && Array.isArray(data.messages)) {
         const msgs: ChatMessage[] = data.messages;
         const isFirstChatLoad = !messagesMapRef.current[visitorId] || messagesMapRef.current[visitorId].length === 0;
         const isActiveChat = activeChatIdRef.current === visitorId;
@@ -564,7 +566,7 @@ export default function RadarPage() {
         }));
       } else {
         if (!isSilent) {
-          setMessagesErrors(prev => ({ ...prev, [visitorId]: data.error || "Failed to load messages." }));
+          setMessagesErrors(prev => ({ ...prev, [visitorId]: getFriendlyErrorMessage(data?.error, "Failed to load messages.") }));
         }
       }
     } catch (err: any) {
@@ -579,7 +581,7 @@ export default function RadarPage() {
       } else {
         console.error(`Failed to fetch messages for ${visitorId}:`, err);
         if (!isSilent) {
-          setMessagesErrors(prev => ({ ...prev, [visitorId]: "Network error loading chat history." }));
+          setMessagesErrors(prev => ({ ...prev, [visitorId]: getFriendlyErrorMessage(err, "Unable to load chat history.") }));
         }
       }
     } finally {
@@ -920,8 +922,8 @@ export default function RadarPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "claim" }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         await fetchVisitors();
         await fetchMessagesForVisitor(visitorId);
 
@@ -1026,8 +1028,8 @@ export default function RadarPage() {
           senderType: "rep",
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success && data.message) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data?.message) {
         setMessagesMap(prev => {
           let list = prev[targetVisitorId] || [];
           if (data.joinMessage && !list.some(m => m.id === data.joinMessage.id)) {
@@ -1058,7 +1060,7 @@ export default function RadarPage() {
           ...prev,
           [targetVisitorId]: (prev[targetVisitorId] || []).filter(m => m.id !== tempId),
         }));
-        toast.error(data.error || "Failed to send message");
+        toast.error(await extractApiErrorMessage(res, "Failed to send message.", data));
         await fetchVisitors();
       }
     } catch (err) {
@@ -1067,7 +1069,7 @@ export default function RadarPage() {
         ...prev,
         [targetVisitorId]: (prev[targetVisitorId] || []).filter(m => m.id !== tempId),
       }));
-      toast.error("Failed to send message");
+      toast.error(getFriendlyErrorMessage(err, "Failed to send message."));
     }
   };
 
@@ -1079,27 +1081,23 @@ export default function RadarPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "release" }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         toast.success("Visitor released back to public floor");
-        // Remove from local stored negotiation leads so it does not linger in rep's portfolio
         try {
           const stored = getStoredNegotiationLeads();
           const updated = stored.filter(l => l.visitorId !== visitorId);
           saveStoredNegotiationLeads(updated);
         } catch {}
 
-        // Cleanly dismiss the released chat window from the rep's active dock
         handleCloseChat(visitorId);
-
-        // Immediately refresh the floor queue
         await fetchVisitors();
       } else {
-        toast.error(data.error || "Failed to release visitor");
+        toast.error(await extractApiErrorMessage(res, "Failed to release visitor.", data));
       }
     } catch (err) {
       console.error("Release chat failed:", err);
-      toast.error("Failed to release visitor");
+      toast.error(getFriendlyErrorMessage(err, "Failed to release visitor."));
     }
   };
 
@@ -1111,17 +1109,17 @@ export default function RadarPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "join" }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         toast.success("Joined conversation as co-agent");
         await fetchVisitors();
         await fetchMessagesForVisitor(visitorId);
       } else {
-        toast.error(data.error || "Failed to join conversation");
+        toast.error(await extractApiErrorMessage(res, "Failed to join conversation.", data));
       }
     } catch (err) {
       console.error("Join chat failed:", err);
-      toast.error("Failed to join conversation");
+      toast.error(getFriendlyErrorMessage(err, "Failed to join conversation."));
     }
   };
 
@@ -1133,17 +1131,17 @@ export default function RadarPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "leave" }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         toast.success("Left co-agent conversation");
         await fetchVisitors();
         await fetchMessagesForVisitor(visitorId);
       } else {
-        toast.error(data.error || "Failed to leave conversation");
+        toast.error(await extractApiErrorMessage(res, "Failed to leave conversation.", data));
       }
     } catch (err) {
       console.error("Leave chat failed:", err);
-      toast.error("Failed to leave conversation");
+      toast.error(getFriendlyErrorMessage(err, "Failed to leave conversation."));
     }
   };
 
@@ -1172,13 +1170,16 @@ export default function RadarPage() {
           note,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         await fetchVisitors();
         await fetchMessagesForVisitor(visitorId);
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to transfer conversation.", data));
       }
     } catch (err) {
       console.error("Transfer chat failed:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to transfer conversation."));
     }
   };
 
@@ -1197,8 +1198,8 @@ export default function RadarPage() {
           fileAttachment: attachment,
         }),
       });
-      const data = await res.json();
-      if (data.success && data.message) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data?.message) {
         setMessagesMap(prev => {
           let existing = prev[targetVisitorId] || [];
           if (data.joinMessage && !existing.some(m => m.id === data.joinMessage.id)) {
@@ -1212,9 +1213,12 @@ export default function RadarPage() {
             [targetVisitorId]: [...existing, data.message],
           };
         });
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to send attachment.", data));
       }
     } catch (err) {
       console.error("Send attachment failed:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to send attachment."));
     }
   };
 
@@ -1226,8 +1230,8 @@ export default function RadarPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(followup),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setVisitors(prev =>
           prev.map(v => {
             if (v.id === visitorId) {
@@ -1239,9 +1243,14 @@ export default function RadarPage() {
             return v;
           })
         );
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to schedule follow-up.", data));
+        return;
       }
     } catch (err) {
       console.error("Failed to persist followup:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to schedule follow-up."));
+      return;
     }
 
     handleSendMessage(
@@ -1277,17 +1286,17 @@ export default function RadarPage() {
     setDeletingVisitorId(vId);
     try {
       const res = await fetch(`/api/radar/visitors/${vId}`, { method: "DELETE" });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         toast.success(`Visitor session for ${vName} permanently removed`);
         setVisitors(prev => prev.filter(v => v.id !== vId));
         setOpenedChatIds(prev => prev.filter(id => id !== vId));
         if (activeChatId === vId) setActiveChatId(null);
       } else {
-        toast.error(data.error || "Failed to remove visitor");
+        toast.error(await extractApiErrorMessage(res, "Failed to remove visitor.", data));
       }
-    } catch {
-      toast.error("Failed to remove visitor");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to remove visitor."));
     } finally {
       setDeletingVisitorId(null);
       setVisitorToDelete(null);
@@ -1311,9 +1320,9 @@ export default function RadarPage() {
           routingDestination: routing,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.lead) {
-        toast.error(data.error || "Failed to save lead");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success || !data?.lead) {
+        toast.error(await extractApiErrorMessage(res, "Failed to save lead.", data));
         return false;
       }
       const createdLead = data.lead;
@@ -1355,7 +1364,7 @@ export default function RadarPage() {
       return true;
     } catch (err) {
       console.error("Save lead failed:", err);
-      toast.error("Failed to save lead");
+      toast.error(getFriendlyErrorMessage(err, "Failed to save lead."));
       return false;
     }
   };
@@ -1365,8 +1374,8 @@ export default function RadarPage() {
     try {
       const res = await fetch("/api/scripts");
       if (!res.ok) return;
-      const data = await res.json();
-      if (data.success && Array.isArray(data.scripts)) {
+      const data = await safeParseResponseJson(res);
+      if (data?.success && Array.isArray(data.scripts)) {
         setScripts(data.scripts);
       }
     } catch (err) {
@@ -1386,12 +1395,16 @@ export default function RadarPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(newScript),
       });
-      const data = await res.json();
-      if (data.success && data.script) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data?.script) {
         setScripts(prev => [...prev, data.script]);
+        toast.success("Script saved");
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to create script.", data));
       }
     } catch (err) {
       console.error("Add script failed:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to create script."));
     }
   };
 
@@ -1402,12 +1415,16 @@ export default function RadarPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updated),
       });
-      const data = await res.json();
-      if (data.success && data.script) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data?.script) {
         setScripts(prev => prev.map(s => (s.id === updated.id ? data.script : s)));
+        toast.success("Script updated");
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to update script.", data));
       }
     } catch (err) {
       console.error("Update script failed:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to update script."));
     }
   };
 
@@ -1416,12 +1433,16 @@ export default function RadarPage() {
       const res = await fetch(`/api/scripts?id=${id}`, {
         method: "DELETE",
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setScripts(prev => prev.filter(s => s.id !== id));
+        toast.success("Script deleted");
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to delete script.", data));
       }
     } catch (err) {
       console.error("Delete script failed:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to delete script."));
     }
   };
 
@@ -1433,13 +1454,16 @@ export default function RadarPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "close", disposition, notes }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         handleCloseChat(visitorId);
         await fetchVisitors();
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to resolve chat.", data));
       }
     } catch (err) {
       console.error("Failed to resolve chat:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to resolve chat."));
     }
   };
 
@@ -1447,26 +1471,34 @@ export default function RadarPage() {
   const handleUpdateVisitorBooks = async (visitorId: string, books: BookProject[]) => {
     setVisitors(prev => prev.map(v => (v.id === visitorId ? { ...v, books } : v)));
     try {
-      await fetch(`/api/radar/visitors/${visitorId}/dossier`, {
+      const res = await fetch(`/api/radar/visitors/${visitorId}/dossier`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ books }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to save book details."));
+      }
     } catch (err) {
       console.error("Failed to persist dossier books:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to save book details."));
     }
   };
 
   const handleSaveCloserNotes = async (visitorId: string, closerNotes: string) => {
     setVisitors(prev => prev.map(v => (v.id === visitorId ? { ...v, closerNotes } : v)));
     try {
-      await fetch(`/api/radar/visitors/${visitorId}/dossier`, {
+      const res = await fetch(`/api/radar/visitors/${visitorId}/dossier`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ closerNotes }),
       });
+      if (!res.ok) {
+        toast.error(await extractApiErrorMessage(res, "Failed to save closer notes."));
+      }
     } catch (err) {
       console.error("Failed to persist closer notes:", err);
+      toast.error(getFriendlyErrorMessage(err, "Failed to save closer notes."));
     }
   };
 

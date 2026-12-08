@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function PATCH(
   request: NextRequest,
@@ -92,10 +93,7 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, paymentLink: updated });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update payment link" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API payments/[id]/route.ts", "Failed to update payment link");
   }
 }
 
@@ -119,9 +117,6 @@ export async function DELETE(
     await prisma.paymentLinkRecord.delete({ where: { id } });
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete payment link" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API payments/[id]/route.ts", "Failed to delete payment link");
   }
 }

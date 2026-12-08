@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 let repsConcurrencyCache: { data: any; expiry: number } | null = null;
 
@@ -160,9 +161,6 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(responsePayload);
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load rep concurrency metrics" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/reps-concurrency/route.ts", "Failed to load rep concurrency metrics");
   }
 }

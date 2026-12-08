@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
+import { apiErrorResponse } from "@/lib/apiError";
 import {
   sanitizePackageItems,
   sumPackageItems,
@@ -184,9 +185,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, totalAmount });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to send package" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API packages/send/route.ts", "Failed to send package");
   }
 }

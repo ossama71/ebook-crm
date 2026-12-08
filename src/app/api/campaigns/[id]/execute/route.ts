@@ -6,6 +6,7 @@ import { getSessionUser } from "@/lib/auth";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
+import { apiErrorResponse } from "@/lib/apiError";
 import {
   resolveStructuredAttribution,
   recordLeadInteraction,
@@ -1074,9 +1075,6 @@ export async function POST(
     });
   } catch (error) {
     console.error("Execute campaign error:", error);
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Campaign execution failed" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/[id]/execute/route.ts", "Campaign execution failed");
   }
 }

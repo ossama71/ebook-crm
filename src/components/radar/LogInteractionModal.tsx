@@ -9,6 +9,7 @@ import {
   UniversalChannel,
   UniversalInteractionSubmitData,
 } from "@/components/common/UniversalInteractionForm";
+import { extractApiErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 
 interface LogInteractionModalProps {
   isOpen: boolean;
@@ -67,9 +68,9 @@ export function LogInteractionModal({
           approachingBrandName: data.selectedBrandName,
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || "Failed to log outcome");
+      const json = await safeParseResponseJson(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to log outcome.", json));
       }
       await onSaved();
       onClose();
@@ -104,9 +105,9 @@ export function LogInteractionModal({
         occurredAt: data.occurredAt || new Date().toISOString(),
       }),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || "Failed to record interaction");
+    const json = await safeParseResponseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(await extractApiErrorMessage(res, "Failed to record interaction.", json));
     }
     await onSaved();
     onClose();

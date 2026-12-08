@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Portal } from "@/components/common/Portal";
 import { useAuth } from "@/context/AuthContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   sumPackageItems,
   type PackageLineItem,
@@ -112,17 +113,17 @@ export function SendPaymentLinkModal({
 
     if (!leadContext?.leadId) {
       fetch("/api/leads", { cache: "no-store" })
-        .then((r) => r.json())
+        .then((r) => safeParseResponseJson(r))
         .then((d) => {
-          if (d.success && Array.isArray(d.leads)) setAvailableLeads(d.leads);
+          if (d?.success && Array.isArray(d.leads)) setAvailableLeads(d.leads);
         })
         .catch(() => {});
     }
 
     fetch("/api/packages", { cache: "no-store" })
-      .then((r) => r.json())
+      .then((r) => safeParseResponseJson(r))
       .then((d) => {
-        if (d.success && Array.isArray(d.packages)) setSavedPackages(d.packages);
+        if (d?.success && Array.isArray(d.packages)) setSavedPackages(d.packages);
       })
       .catch(() => {});
   }, [isOpen, leadContext?.leadId]);
@@ -320,9 +321,9 @@ export function SendPaymentLinkModal({
           emailBody,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.paymentLink) {
-        setErrorMsg(data.error || "Failed to generate payment link");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success || !data?.paymentLink) {
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to generate payment link.", data));
         return;
       }
 
@@ -386,8 +387,8 @@ export function SendPaymentLinkModal({
         setSuccessMsg(`Payment link (${pl.referenceCode}) emailed to ${clientEmail.trim()}`);
         setTimeout(() => onClose(), 1000);
       }
-    } catch {
-      setErrorMsg("Network error creating payment link");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to create payment link right now."));
     } finally {
       setIsSubmitting(false);
     }

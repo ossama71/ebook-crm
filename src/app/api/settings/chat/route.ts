@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(request: NextRequest) {
   try {
@@ -104,10 +105,7 @@ export async function GET(request: NextRequest) {
       brandConfigs: configMap,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load chat settings" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API settings/chat/route.ts", "Failed to load chat settings");
   }
 }
 
@@ -305,9 +303,6 @@ export async function PUT(request: NextRequest) {
       message: "Universal chat floor settings updated successfully",
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update chat settings" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API settings/chat/route.ts", "Failed to update chat settings");
   }
 }

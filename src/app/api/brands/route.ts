@@ -1,87 +1,102 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
+import { withResolvedTenant, DEFAULT_TENANT_ID } from "@/lib/tenantRequest";
 
-let fullBrandsCache: { data: any[]; expiry: number } | null = null;
-let lightBrandsCache: { data: any[]; expiry: number } | null = null;
+const fullBrandsCache = new Map<string, { data: any[]; expiry: number }>();
+const lightBrandsCache = new Map<string, { data: any[]; expiry: number }>();
 
-function invalidateBrandsCache() {
-  fullBrandsCache = null;
-  lightBrandsCache = null;
+function invalidateBrandsCache(tenantId?: string) {
+  if (tenantId) {
+    fullBrandsCache.delete(tenantId);
+    lightBrandsCache.delete(tenantId);
+  } else {
+    fullBrandsCache.clear();
+    lightBrandsCache.clear();
+  }
 }
 
 export async function GET(req: NextRequest) {
   try {
     const isLight = req.nextUrl.searchParams.get("light") === "true";
-    const now = Date.now();
+    const explicitTenant = req.nextUrl.searchParams.get("tenant") || req.nextUrl.searchParams.get("t");
+    const sessionUser = explicitTenant ? null : await getSessionUser();
+    const tenantKey = explicitTenant ? req : sessionUser?.tenantId || DEFAULT_TENANT_ID;
 
-    if (isLight && lightBrandsCache && lightBrandsCache.expiry > now) {
-      return NextResponse.json({ success: true, count: lightBrandsCache.data.length, brands: lightBrandsCache.data });
-    }
-    if (!isLight && fullBrandsCache && fullBrandsCache.expiry > now) {
-      return NextResponse.json({ success: true, count: fullBrandsCache.data.length, brands: fullBrandsCache.data });
-    }
+    return await withResolvedTenant(tenantKey, async (tenantId) => {
+      const now = Date.now();
+      const cachedLight = lightBrandsCache.get(tenantId);
+      const cachedFull = fullBrandsCache.get(tenantId);
 
-    let brands: any[] = [];
-    try {
-      if (isLight) {
-        const rawBrands = await prisma.brand.findMany({
-          select: {
-            id: true,
-            name: true,
-            tagline: true,
-            primaryColor: true,
-            defaultDomain: true,
-            officialPhoneDid: true,
-            officialSupportEmail: true,
-            chatConfig: {
-              select: {
-                visitorAlertSound: true,
-                messageAlertSound: true,
-              },
-            },
-          },
-          orderBy: { name: "asc" },
-        });
-        brands = rawBrands.map(b => ({
-          ...b,
-          visitorAlertSound: b.chatConfig?.visitorAlertSound || "doorbell",
-          messageAlertSound: b.chatConfig?.messageAlertSound || "chime_pulse",
-        }));
-        lightBrandsCache = { data: brands, expiry: now + 20000 };
-      } else {
-        const rawBrands = await prisma.brand.findMany({
-          include: {
-            chatConfig: {
-              select: {
-                widgetPrimaryColor: true,
-                visitorAlertSound: true,
-                messageAlertSound: true,
-              },
-            },
-            _count: {
-              select: {
-                leads: true,
-                visitors: true,
-                brandPersonas: true,
-              },
-            },
-          },
-          orderBy: { name: "asc" },
-        });
-        brands = rawBrands.map(b => ({
-          ...b,
-          visitorAlertSound: b.chatConfig?.visitorAlertSound || "doorbell",
-          messageAlertSound: b.chatConfig?.messageAlertSound || "chime_pulse",
-        }));
-        fullBrandsCache = { data: brands, expiry: now + 10000 };
+      if (isLight && cachedLight && cachedLight.expiry > now) {
+        return NextResponse.json({ success: true, count: cachedLight.data.length, brands: cachedLight.data });
       }
-    } catch {
-      brands = [];
-    }
+      if (!isLight && cachedFull && cachedFull.expiry > now) {
+        return NextResponse.json({ success: true, count: cachedFull.data.length, brands: cachedFull.data });
+      }
 
-    return NextResponse.json({ success: true, count: brands.length, brands });
-  } catch (error) {
+      let brands: any[] = [];
+      try {
+        if (isLight) {
+          const rawBrands = await prisma.brand.findMany({
+            select: {
+              id: true,
+              name: true,
+              tagline: true,
+              primaryColor: true,
+              defaultDomain: true,
+              officialPhoneDid: true,
+              officialSupportEmail: true,
+              chatConfig: {
+                select: {
+                  visitorAlertSound: true,
+                  messageAlertSound: true,
+                },
+              },
+            },
+            orderBy: { name: "asc" },
+          });
+          brands = rawBrands.map(b => ({
+            ...b,
+            visitorAlertSound: b.chatConfig?.visitorAlertSound || "doorbell",
+            messageAlertSound: b.chatConfig?.messageAlertSound || "chime_pulse",
+          }));
+          lightBrandsCache.set(tenantId, { data: brands, expiry: now + 20000 });
+        } else {
+          const rawBrands = await prisma.brand.findMany({
+            include: {
+              chatConfig: {
+                select: {
+                  widgetPrimaryColor: true,
+                  visitorAlertSound: true,
+                  messageAlertSound: true,
+                },
+              },
+              _count: {
+                select: {
+                  leads: true,
+                  visitors: true,
+                  brandPersonas: true,
+                },
+              },
+            },
+            orderBy: { name: "asc" },
+          });
+          brands = rawBrands.map(b => ({
+            ...b,
+            visitorAlertSound: b.chatConfig?.visitorAlertSound || "doorbell",
+            messageAlertSound: b.chatConfig?.messageAlertSound || "chime_pulse",
+          }));
+          fullBrandsCache.set(tenantId, { data: brands, expiry: now + 10000 });
+        }
+      } catch {
+        brands = [];
+      }
+
+      return NextResponse.json({ success: true, count: brands.length, brands });
+    });
+  } catch {
     return NextResponse.json({ success: true, count: 0, brands: [] });
   }
 }
@@ -140,13 +155,10 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    invalidateBrandsCache();
+    invalidateBrandsCache(sessionUser.tenantId || DEFAULT_TENANT_ID);
     return NextResponse.json({ success: true, brand }, { status: 201 });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create brand" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API brands/route.ts", "Failed to create brand");
   }
 }
 
@@ -215,13 +227,10 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    invalidateBrandsCache();
+    invalidateBrandsCache(sessionUser.tenantId || DEFAULT_TENANT_ID);
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update brands" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API brands/route.ts", "Failed to update brands");
   }
 }
 

@@ -10,6 +10,7 @@
 
   const currentScript = document.currentScript;
   const brandId = (currentScript && currentScript.getAttribute("data-brand-id")) || window.OmniChatBrandId || "brand-apex";
+  const tenantId = (currentScript && currentScript.getAttribute("data-tenant")) || window.OmniChatTenantId || "";
   const brandColor = (currentScript && currentScript.getAttribute("data-color")) || window.OmniChatColor || "#4f46e5";
   const position = (currentScript && currentScript.getAttribute("data-position")) || "bottom-right";
 
@@ -110,7 +111,7 @@
 
   const iframe = document.createElement("iframe");
   iframe.id = "omniflow-chat-iframe";
-  iframe.src = `${crmHost}/chat-demo?brandId=${encodeURIComponent(brandId)}&embedded=true`;
+  iframe.src = `${crmHost}/chat-demo?brandId=${encodeURIComponent(brandId)}&embedded=true${tenantId ? `&tenant=${encodeURIComponent(tenantId)}` : ""}`;
   iframe.title = "OmniFlow Live Chat";
   iframe.setAttribute("allow", "microphone; autoplay; clipboard-write");
   windowEl.appendChild(iframe);

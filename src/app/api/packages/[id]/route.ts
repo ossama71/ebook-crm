@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { sanitizePackageItems, sumPackageItems } from "@/types/packages";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function PATCH(
   request: NextRequest,
@@ -66,10 +67,7 @@ export async function PATCH(
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update package" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API packages/[id]/route.ts", "Failed to update package");
   }
 }
 
@@ -93,9 +91,6 @@ export async function DELETE(
     await prisma.salesPackage.delete({ where: { id } });
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete package" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API packages/[id]/route.ts", "Failed to delete package");
   }
 }

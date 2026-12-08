@@ -106,7 +106,9 @@ export function useTaxonomies() {
 
     try {
       const res = await fetch("/api/settings/chat", { cache: "no-store" });
-      const data = await res.json();
+      if (!res.ok) return;
+      const text = await res.text();
+      const data = text ? JSON.parse(text) : null;
       if (data?.success && data?.settings) {
         const snapshot: TaxonomiesSnapshot = {
           customGenres: data.settings.customGenres,

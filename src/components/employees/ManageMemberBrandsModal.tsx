@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser } from "@/types/auth";
+import { getFriendlyErrorMessage } from "@/lib/clientError";
 import {
   X,
   Building2,
@@ -97,12 +98,14 @@ export function ManageMemberBrandsModal({
         toast.success(`Brand allocations for ${user.realFullName} updated.`);
         onClose();
       } else {
-        setErrorMsg(result.error || "Failed to update brand allocations.");
-        toast.error(result.error || "Failed to update brand allocations.");
+        const msg = getFriendlyErrorMessage(result.error, "Failed to update brand allocations.");
+        setErrorMsg(msg);
+        toast.error(msg);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || "An unexpected error occurred.");
-      toast.error(err?.message || "An unexpected error occurred.");
+      const msg = getFriendlyErrorMessage(err, "An unexpected error occurred updating brand allocations.");
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setIsSaving(false);
     }

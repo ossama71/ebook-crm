@@ -3,8 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "postinstall": "prisma generate && prisma generate --schema=prisma/tenant-postgres.prisma",
     "dev": "node --max-old-space-size=4096 server.js",
-    "build": "next build",
+    "build": "prisma generate && prisma generate --schema=prisma/tenant-postgres.prisma && next build",
     "start": "node --max-old-space-size=4096 server.js",
     "lint": "next lint"
   },

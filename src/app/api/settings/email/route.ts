@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(request: NextRequest) {
   try {
@@ -70,10 +71,7 @@ export async function GET(request: NextRequest) {
       brandAccounts: accountMap,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load email settings" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API settings/email/route.ts", "Failed to load email settings");
   }
 }
 
@@ -168,9 +166,6 @@ export async function PUT(request: NextRequest) {
       message: "Universal email infrastructure settings saved successfully",
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update email settings" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API settings/email/route.ts", "Failed to update email settings");
   }
 }

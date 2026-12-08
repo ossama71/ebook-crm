@@ -1,0 +1,1127 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../node_modules/@prisma/tenant-pg"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------------------------------
+// 1. Staff & Sales Floor Users
+// ----------------------------------------------------
+model User {
+  id                  String   @id @default(cuid())
+  tenantId            String   @default("omni-tenant-01")
+  realFullName        String
+  username            String?  @unique
+  loginEmail          String   @unique
+  passwordHash        String
+  role                String   @default("sales_rep") // "owner" | "sales_lead" | "sales_rep" | "marketer" | "unassigned"
+  approvalStatus      String   @default("pending")   // "pending" | "approved" | "rejected"
+  isActive            Boolean  @default(true)
+
+  // Assigned Brands (Primary Brand ID)
+  assignedBrandId     String?
+  assignedBrandName   String?
+  assignedBrandIds    String?  // JSON serialized string array e.g. ["brand-1", "brand-2"]
+  leadAssignedBrandIds String? // JSON serialized string array e.g. ["brand-1"] for Team Leads
+
+  // Western Persona Identity (Default fallback)
+  westernPersonaName  String?
+  westernPersonaTitle String?
+  virtualPhoneDid     String?
+  brandEmail          String?
+
+  // Permissions & Floor Limits
+  canReassignLeads    Boolean  @default(true)
+  canDeleteLeads      Boolean  @default(true)
+  canChat             Boolean  @default(true)
+  maxConcurrentChats  Int      @default(3)
+  monthlyDepositTarget Float?  @default(15000.0)
+  monthlyLeadTarget   Int?     @default(25)
+  floorAvailability   String   @default("online") // "online" | "on_call" | "break" | "wrap_up" | "offline"
+  floorStatusNote     String?
+  floorStatusUpdatedAt DateTime?
+
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relations
+  brand               Brand?   @relation(fields: [assignedBrandId], references: [id])
+  brandPersonas       BrandPersona[]
+  assignedLeads       Lead[]
+  chatMessages        ChatMessage[]
+
+  @@index([loginEmail])
+  @@index([username])
+  @@index([role])
+}
+
+// ----------------------------------------------------
+// 2. Sister Publishing Brands
+// ----------------------------------------------------
+model Brand {
+  id                           String   @id @default(cuid())
+  name                         String   @unique
+  tagline                      String
+  primaryColor                 String   @default("#4f46e5")
+  defaultDomain                String
+
+  // Registered Business & Legal Entity Details
+  legalEntityName              String
+  registeredAddress            String
+  registeredCity               String
+  registeredState              String
+  registeredZip                String
+  registeredCountry            String   @default("United States")
+  officialPhoneDid             String
+  officialSupportEmail         String
+  officialContractsEmail       String
+  governingState               String   @default("State of Delaware")
+
+  // Zero-Mistake Sales Floor Guardrails
+  strictAutomatedMode          Boolean  @default(true)
+  requireCryptographicAuditSeal Boolean @default(true)
+  defaultSignerTitle           String   @default("Managing Director & Authorized Legal Signatory")
+
+  createdAt                    DateTime @default(now())
+  updatedAt                    DateTime @updatedAt
+
+  // Relations
+  users                        User[]
+  brandPersonas                BrandPersona[]
+  docTemplates                 BrandDocTemplate[]
+  leads                        Lead[]
+  visitors                     LiveVisitor[]
+  chatConfig                   BrandChatConfig?
+  emailAccount                 BrandEmailAccount?
+}
+
+// ----------------------------------------------------
+// 2b. Brand-Specific Western Pseudonyms (Personas)
+// ----------------------------------------------------
+model BrandPersona {
+  id                  String   @id @default(cuid())
+  userId              String
+  brandId             String
+  pseudonymName       String   // e.g. "Taylor Vance" for Apex, "Mike Davis" for Royal
+  pseudonymTitle      String   // e.g. "Senior Acquisitions Director"
+  virtualPhoneDid     String?  // e.g. "+1 (302) 555-0144"
+  brandEmail          String?  // e.g. "taylor@apexpublishers.com"
+  useCustomSmtp       Boolean  @default(false)
+  smtpHost            String?
+  smtpPort            Int?
+  smtpEncryption      String?  @default("starttls")
+  smtpUsername        String?
+  smtpPassword        String?
+  avatarUrl           String?
+  isDefault           Boolean  @default(false)
+
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand               Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, brandId])
+  @@index([userId])
+  @@index([brandId])
+}
+
+// ----------------------------------------------------
+// 3. Brand Document & Legal Templates (NDAs & Contracts)
+// ----------------------------------------------------
+model BrandDocTemplate {
+  id                     String   @id @default(cuid())
+  brandId                String
+  docType                String   // "nda" | "contract" | "sow"
+  title                  String
+  version                String   @default("v3.2")
+  isEnabled              Boolean  @default(true)
+  fileFormat             String   @default("pdf")
+  governingState         String   @default("Delaware")
+  standardTurnaroundDays Int      @default(3)
+  fileName               String
+  fileSize               String
+  customTerms            String?
+  arbitrationCity        String?  @default("Wilmington, DE")
+  paymentMilestones      String?
+
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  // Relations
+  brand                  Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@index([brandId, docType])
+}
+
+// ----------------------------------------------------
+// 4. Leads & Pipeline Negotiations (Active & Cold Pool)
+// ----------------------------------------------------
+model Lead {
+  id                  String   @id @default(cuid())
+  visitorId           String?
+  referenceNumber     String?  // Sequential reference code e.g. "APX-48201"
+
+  // Prospect / Contact Details & Role
+  authorName                String   // Primary contact / Lead full name
+  isAuthor                  Boolean  @default(true) // Whether contact is the author vs representative/business client
+  clientRole                String?  // Author, Secretary, Wife, Husband, Family, Employee, Corporate, etc.
+  authorNameActual          String?  // Actual author name if contact is representative
+  contactRelationDetail     String?  // Custom relation specification if Other / Family Member
+  secondaryContactName      String?  // Optional additional contact person name
+  secondaryContactRelation  String?  // Optional relation of additional person with author
+  businessName              String?  // Optional business / company / organization name
+  contactDesignation        String?  // Job title / designation of talking person
+  decisionMakerRole         String?  // "Primary Decision Maker" | "Joint Decision" | "Requires Approval"
+  phoneNumber               String   // Primary phone
+  alternatePhones           String?  // Serialized JSON string array of additional phones
+  emailAddress              String   // Primary email
+  alternateEmails           String?  // Serialized JSON string array of additional emails
+  locationCity              String?
+  locationState             String?
+  locationCountry           String?
+  timeZone                  String   @default("EDT")
+
+  // Deal Economics & Brand Assignment
+  brandId                   String?
+  brandName                 String
+  closerId                  String?
+  closerPersona             String
+  genre                     String
+  currentWordCount          Int      @default(0)
+  wordCount                 Int      @default(0)
+  wordCountStatus           String?  @default("known") // "known" | "in_writing_unpredictable" | "early_concept" | "approximate" | "tbd" | "na"
+  publishingFormats         String?  // Serialized JSON string array
+  publishingPlatforms       String?  // Serialized JSON string array of selected publishing platforms
+  bookCoverStatus           String?
+  bookStagesJson            String?  // Serialized JSON map of { [categoryName]: selectedOption }
+  servicesSelected          String?  // Serialized JSON string array
+  dealValue                 Float    @default(0.0)
+  dealValueStatus           String?  @default("fixed") // "fixed" | "tbd" | "na"
+  depositRequirement        Float    @default(0.0)
+  paymentType               String?  @default("full") // "full" | "plan" | "tbd" | "na"
+  paymentPlanTbd            Boolean  @default(false)
+  paymentPlanTenure         String?  // e.g. "3 Months", "To Be Decided"
+  paymentPlanMilestones     String?  // e.g. "50% Upfront / 50% Draft", "To Be Decided"
+  purchaseIntent            String?  // Configurable Purchase Intent option label e.g. "Ready to Buy"
+  expectedPurchaseDate      DateTime? // Future planned purchase / decision date
+  expectedPurchaseNote      String?   // Contextual note / reason for purchase intent
+  leadSource                String   @default("Inbound Live Chat")
+  referralSource            String?  // Carried over from LiveVisitor (e.g. "Google Search Ads")
+  searchKeyword             String?  // Carried over search / ad keyword
+  landingUrl                String?  // Carried over landing / visited URL
+  firstVisitAt              DateTime? // When the visitor first landed on the website
+  visitMetadataJson         String?  // Snapshot JSON { ipAddress, ispOrOrg, dwellTimeSeconds, scrollDepthPercentage, intentLevel }
+  routingDestination        String   @default("myself")
+
+  // Pipeline Qualification
+  pipelineStage       String   @default("Hot Assigned") // "Hot Assigned" | "In Negotiation" | "Drafting / Cold Snooze" | "Closed-Won" | "Cold Lead Pool" | "Campaigns"
+  campaignCategoryId  String?  // Null means "Unassigned" when lead is in Campaigns
+  doNotCall           Boolean  @default(false)
+  smsOptOut           Boolean  @default(false)
+  emailOptOut         Boolean  @default(false)
+  keyHurdleNote       String?
+  followupSlaDeadline DateTime?
+  chatHistory         String?
+
+  // Cold Lead Pool Archival Fields
+  releasedToPoolAt    DateTime?
+  releasedByPersona   String?
+  releaseReason       String?
+  handOffNotes        String?
+
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relations
+  brand               Brand?            @relation(fields: [brandId], references: [id])
+  closer              User?             @relation(fields: [closerId], references: [id])
+  campaignCategory    CampaignCategory? @relation(fields: [campaignCategoryId], references: [id], onDelete: SetNull)
+  books               BookProject[]
+  stepsHistory        FollowupStep[]
+  interactions        LeadInteraction[]
+  lifecycleEvents     LeadLifecycleEvent[]
+
+  @@index([pipelineStage])
+  @@index([campaignCategoryId])
+  @@index([closerPersona])
+  @@index([brandName])
+  @@index([phoneNumber])
+  @@index([emailAddress])
+}
+
+// ----------------------------------------------------
+// 4b. Outreach Campaign Categories & Multi-Channel Campaigns
+// ----------------------------------------------------
+model CampaignCategory {
+  id            String   @id @default(cuid())
+  name          String
+  description   String?
+  color         String   @default("indigo")
+  createdById   String?
+  createdByName String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  leads         Lead[]
+  campaigns     OutreachCampaign[]
+}
+
+model OutreachCampaign {
+  id                        String   @id @default(cuid())
+  name                      String
+  channel                   String   // "call" | "text" | "email"
+  categoryId                String?  // null targets "Unassigned" category leads
+  brandId                   String?
+  status                    String   @default("draft") // "draft" | "running" | "paused" | "completed"
+  configJson                String?  // Channel-specific targeting, scripts, templates, cadence, and rules
+  totalTargeted             Int      @default(0)
+  executedCount             Int      @default(0)
+  connectedOrDeliveredCount Int      @default(0)
+  repliedOrPositiveCount    Int      @default(0)
+  createdById               String?
+  createdByName             String?
+  lastRunAt                 DateTime?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  category                  CampaignCategory?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  executions                CampaignExecutionLog[]
+
+  @@index([channel])
+  @@index([categoryId])
+  @@index([status])
+}
+
+model CampaignExecutionLog {
+  id               String    @id @default(cuid())
+  campaignId       String
+  leadId           String
+  channel          String    // "call" | "text" | "email"
+  status           String    // "sent" | "delivered" | "dialed" | "completed" | "skipped" | "failed" | "replied" | "unsubscribed"
+  outcome          String?
+  variant          String?   // "A" | "B" for Email/SMS A/B testing
+  stepNumber       Int       @default(1)
+  durationSec      Int?
+  openedAt         DateTime?
+  clickedAt        DateTime?
+  recipientContact String?
+  messagePreview   String?
+  actorName        String
+  executedAt       DateTime  @default(now())
+
+  campaign         OutreachCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId])
+  @@index([leadId])
+}
+
+// ----------------------------------------------------
+// 5. Multi-Book Projects per Author
+// ----------------------------------------------------
+model BookProject {
+  id                 String   @id @default(cuid())
+  leadId             String
+  title              String
+  genre              String
+  currentStage       String   @default("Drafting") // "Drafting" | "Completed Draft" | "Needs Ghostwriting" | "Needs Editing"
+  estimatedWordCount Int      @default(0)
+  targetWordCount    Int?
+  publishingGoal     String?  // e.g. "Amazon KDP + Hardcover"
+  publishingFormats  String?  // JSON string e.g. ["eBook", "Paperback", "Hardcover"]
+  publishingPlatforms String? // JSON string e.g. ["Amazon KDP", "IngramSpark"]
+  bookCoverStatus    String?
+  bookStagesJson     String?  // JSON object of dynamic book stage categories -> selected option
+
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  // Relations
+  lead               Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId])
+}
+
+// ----------------------------------------------------
+// 6. Follow-up Steps & Audit Logs
+// ----------------------------------------------------
+model FollowupStep {
+  id                 String   @id @default(cuid())
+  leadId             String
+  authorName         String
+  brandName          String
+  closerPersona      String
+  channel            String   // "Phone Call" | "Email" | "Text / SMS" | "Payment Follow-up" | "Proposal / Contract Review"
+  purpose            String?  // Structured follow-up purpose / goal for segmentation
+  priority           String?  // "Urgent" | "High" | "Normal" | "Low" | "N/A"
+  campaignTag        String?  // Structured segment / campaign tag
+  scheduledAt        DateTime
+  plannedAction      String
+  status             String   @default("scheduled") // "scheduled" | "completed" | "missed"
+  outcomeType        String?
+  cancellationReason String?
+  notes              String?
+  loggedAt           DateTime?
+
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  // Relations
+  lead               Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId])
+  @@index([scheduledAt])
+  @@index([status])
+}
+
+// ----------------------------------------------------
+// 6b. Lead Interactions & Activity Logs (Recorded Events)
+// ----------------------------------------------------
+model LeadInteraction {
+  id                String   @id @default(cuid())
+  leadId            String
+  type              String   // "call_outbound" | "call_inbound" | "email_sent" | "email_received" | "website_chat" | "sms_outbound" | "sms_inbound" | "meeting" | "note" | "proposal_sent" | "payment_link"
+  direction         String   @default("outbound") // "inbound" | "outbound" | "internal"
+  channel           String   // "Phone Call" | "Email" | "Website Chat" | "Text / SMS" | "Meeting" | "Proposal" | "Payment" | "Note"
+  summary           String
+  details           String?
+  outcome           String?
+  sentiment         String?
+  objectionCategory String?
+  campaignSegment   String?
+  campaignName      String?
+  brandId           String?
+  brandName         String?
+  repRealName       String?
+  pseudonym         String?
+  actorName         String
+  rawTranscript     String?
+  aiSummaryPointsJson String?
+  sourceChatSummaryId String?
+  occurredAt        DateTime @default(now())
+  createdAt         DateTime @default(now())
+
+  lead              Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId])
+  @@index([occurredAt])
+  @@index([sourceChatSummaryId])
+}
+
+model LeadLifecycleEvent {
+  id          String   @id @default(cuid())
+  leadId      String
+  eventType   String   // "category_assigned" | "stage_changed" | "claimed" | "released" | "lead_created" | "email_opened" | "link_clicked"
+  channel     String?
+  title       String
+  details     String?
+  outcome     String?
+  brandName   String?
+  repRealName String?
+  pseudonym   String?
+  actorName   String
+  occurredAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  lead        Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId])
+  @@index([occurredAt])
+}
+
+// ----------------------------------------------------
+// 7. Live Radar Visitors (Website Inbound Leads)
+// ----------------------------------------------------
+model LiveVisitor {
+  id                 String   @id @default(cuid())
+  brandId            String?
+  brandName          String
+  authorName         String
+  email              String?
+  phone              String?
+  locationCity       String   @default("Austin")
+  locationStateOrCountry String @default("TX, USA")
+  flagEmoji          String   @default("🇺🇸")
+  localTimeZone      String   @default("CDT")
+  currentUrl         String
+  currentSection     String?
+  lastActivityDesc   String?
+  isOnline           Boolean  @default(true)
+  dwellTimeSeconds   Int      @default(0)
+  scrollDepthPercentage Int   @default(0)
+  intentLevel        String   @default("warm") // "hot" | "warm" | "browsing"
+  referralSource     String   @default("Google Search Ads")
+  searchKeyword      String?
+  assignedRepId      String?
+  assignedRepName    String?
+  status             String   @default("browsing") // "browsing" | "chat_initiated" | "active_chat" | "closed"
+  manuscriptJson     String? // Serialized JSON ManuscriptInfo
+  followupJson       String? // Serialized FollowupReminder
+  closerNotes        String? // Closer notes
+  booksJson          String? // Serialized BookProject[]
+  typingText         String?  // Live Sneak Peek preview
+  ispOrOrg           String?  // ISP / Network provider
+  csatRating         Int?     // Post-chat rating (1-5 or 1/0)
+  csatComment        String?
+  transcriptEmailed  Boolean  @default(false)
+  referenceNumber    String?  @unique // Sequential human-friendly code e.g. "APX-48201"
+  pagePathJson       String? // Serialized PagePathItem[] breadcrumbs
+  firstResponseTimeSeconds Int? // First response time in seconds
+  resolutionDisposition String? // Outcome tag e.g. "Agreement Reached / Deal Won"
+  resolutionNotes      String? // Resolution / closure notes
+  preChatDataJson      String? // Serialized pre-chat field responses
+  leadId               String?  // Linked CRM Lead record
+  joinedRepsJson       String?  // Serialized JSON array of co-agents [{ userId, repName, role, joinedAt }]
+  repTypingName        String?  // Persona name of rep currently typing
+  repTypingAt          DateTime? // Timestamp of last rep typing keystroke
+  entertainedAt        DateTime? // Timestamp when a closer last opened / entertained this visitor
+  entertainedBy        String?   // Persona name of closer currently entertaining the visitor
+  entertainedById      String?   // User ID of closer currently entertaining the visitor
+
+  lastActive         DateTime @default(now())
+  createdAt          DateTime @default(now())
+
+  // Relations
+  brand              Brand?   @relation(fields: [brandId], references: [id])
+  chatMessages       ChatMessage[]
+
+  @@index([status])
+  @@index([isOnline])
+  @@index([brandName])
+  @@index([referenceNumber])
+  @@index([leadId])
+}
+
+// ----------------------------------------------------
+// 9. Live Chat Messages
+// ----------------------------------------------------
+model ChatMessage {
+  id                 String   @id @default(cuid())
+  visitorId          String
+  userId             String?
+  senderType         String   // "author" | "rep" | "system" | "file_attachment"
+  senderName         String
+  content            String
+  isWhisper          Boolean  @default(false)
+  fileAttachmentJson String?
+
+  createdAt          DateTime @default(now())
+
+  // Relations
+  visitor            LiveVisitor @relation(fields: [visitorId], references: [id], onDelete: Cascade)
+  user               User?       @relation(fields: [userId], references: [id])
+
+  @@index([visitorId])
+  @@index([createdAt])
+}
+
+// ----------------------------------------------------
+// 10. Email Infrastructure, Settings, Campaigns & Threads
+// ----------------------------------------------------
+model EmailSettings {
+  id                      String   @id @default("global-email-settings")
+  providerType            String   @default("custom_smtp") // "google_workspace" | "office365" | "amazon_ses" | "zoho" | "custom_smtp"
+  smtpHost                String   @default("smtp.gmail.com")
+  smtpPort                Int      @default(587)
+  smtpEncryption          String   @default("starttls") // "starttls" | "ssl" | "none"
+  smtpUsername            String   @default("")
+  smtpPassword            String   @default("")
+  defaultFromName         String   @default("Apex Ghostwriting Acquisitions")
+  defaultFromEmail        String   @default("consulting@apexpublishers.com")
+  defaultReplyToEmail     String   @default("ops@apexpublishers.com")
+  enableOpenTracking      Boolean  @default(true)
+  enableClickTracking     Boolean  @default(true)
+  enableUnsubscribeFooter Boolean  @default(true)
+  maxEmailsPerHour        Int      @default(50)
+  signatureHtml           String?
+  inboundWebhookSecret    String   @default("sec_inbound_omnicrm_2026")
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+
+model BrandEmailAccount {
+  id                  String   @id @default(cuid())
+  brandId             String   @unique
+  brandName           String
+  fromEmail           String
+  fromName            String
+  replyToEmail        String?
+  useCustomSmtp       Boolean  @default(false)
+  smtpHost            String?
+  smtpPort            Int?
+  smtpEncryption      String?  @default("starttls")
+  smtpUsername        String?
+  smtpPassword        String?
+  spfRecord           String   @default("v=spf1 include:_spf.google.com ~all")
+  dkimRecord          String   @default("k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQ...")
+  isSpfVerified       Boolean  @default(true)
+  isDkimVerified      Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  brand               Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@index([brandId])
+}
+
+model DbEmailTemplate {
+  id                     String   @id @default(cuid())
+  brandId                String?
+  category               String   // "Sales Pitches & Scope" | "Legal & NDA" | "Deposits & Invoicing" | "Onboarding" | "Custom"
+  title                  String
+  description            String?
+  subject                String
+  bodyHtml               String
+  defaultAttachmentsJson String? // Serialized EmailAttachment[]
+  isSystem               Boolean  @default(false)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([category])
+}
+
+model DbEmailCampaign {
+  id              String   @id @default(cuid())
+  title           String
+  description     String?
+  targetBrand     String   @default("All Brands")
+  triggerEvent    String   @default("Inbound Lead Claimed")
+  status          String   @default("active") // "active" | "paused"
+  enrolledCount   Int      @default(0)
+  deliveryRate    String   @default("98.5%")
+  openRate        String   @default("68.0%")
+  replyRate       String   @default("38.5%")
+  enrolledLeadIds String? // JSON string array of lead IDs
+  stepsJson       String // Serialized CampaignStep[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([status])
+}
+
+model EmailThread {
+  id                 String   @id @default(cuid())
+  folder             String   @default("inbox") // "inbox" | "sent" | "drafts" | "trash"
+  leadId             String?
+  brandId            String?
+  brandName          String
+  closerPersona      String
+  authorName         String
+  authorEmail        String
+  authorPhone        String?
+  genre              String?
+  wordCount          Int      @default(0)
+  subject            String
+  snippet            String
+  unread             Boolean  @default(false)
+  isFlagged          Boolean  @default(false)
+  dealValue          Float    @default(0.0)
+  depositAmount      Float    @default(0.0)
+  lastMessageAt      DateTime @default(now())
+
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  messages           EmailMessage[]
+
+  @@index([folder])
+  @@index([authorEmail])
+  @@index([brandName])
+  @@index([leadId])
+}
+
+model EmailMessage {
+  id                 String   @id @default(cuid())
+  threadId           String
+  senderType         String   @default("closer") // "closer" | "author" | "system"
+  senderEmail        String
+  senderName         String
+  recipientEmail     String
+  recipientName      String
+  subject            String
+  bodyHtml           String
+  status             String   @default("delivered") // "delivered" | "opened" | "queued" | "failed" | "draft"
+  openCount          Int      @default(0)
+  lastOpenedAt       DateTime?
+  attachmentsJson    String? // Serialized EmailAttachment[]
+  messageId          String?
+  inReplyTo          String?
+  scheduledFor       DateTime?
+  scheduledMetaJson  String?
+  sentAt             DateTime @default(now())
+  createdAt          DateTime @default(now())
+
+  thread             EmailThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  @@index([threadId])
+  @@index([sentAt])
+  @@index([status, scheduledFor])
+}
+
+// ----------------------------------------------------
+// 11. Canned Sales Pitch Scripts & Slash Commands
+// ----------------------------------------------------
+model CannedScript {
+  id        String   @id @default(cuid())
+  userId    String?
+  shortcut  String   // e.g. "/deposit", "/kdp", "/ghostwriting"
+  title     String
+  category  String   @default("Personal")
+  content   String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([shortcut])
+}
+
+model WorkSampleCategory {
+  id        String       @id @default(cuid())
+  userId    String
+  name      String
+  samples   WorkSample[]
+
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@index([userId])
+}
+
+model WorkSample {
+  id          String             @id @default(cuid())
+  userId      String
+  categoryId  String
+  category    WorkSampleCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  title       String
+  sampleType  String             @default("file") // "file" | "text"
+  fileName    String
+  fileSize    String
+  fileType    String             @default("file")
+  fileUrl     String
+  textContent String?
+
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@index([userId])
+  @@index([categoryId])
+}
+
+// ----------------------------------------------------
+// 12. Global Chat Floor & Routing Settings (Zendesk Controls)
+// ----------------------------------------------------
+model ChatSettings {
+  id                            String   @id @default("global-chat-settings")
+
+  // 1. Live Typing Preview ("Sneak Peek")
+  enableSneakPeek               Boolean  @default(true)
+  sneakPeekDebounceMs           Int      @default(300)
+
+  // 2. Real IP Geo-Location & Network
+  enableGeoIpLookup             Boolean  @default(true)
+  fallbackCity                  String   @default("Austin")
+  fallbackStateOrCountry        String   @default("TX, USA")
+  fallbackFlag                  String   @default("🇺🇸")
+  fallbackTimeZone              String   @default("CDT")
+
+  // 3. Automated Routing & Round-Robin (Optional)
+  routingMode                   String   @default("manual") // "manual" | "round_robin"
+  unassignedLeadRouting         String   @default("pool") // "pool" | "first_available" | "crm_general"
+  maxConcurrentChatsPerRep      Int      @default(3)
+  strictBrandRouting            Boolean  @default(true)
+  rerouteTimeoutSeconds         Int      @default(60)
+
+  // 4. Automated Bot Triggers & Inactivity Timeouts
+  enableProactiveBotTrigger     Boolean  @default(true)
+  proactiveTriggerSeconds       Int      @default(30)
+  proactiveGreetingMessage      String   @default("Hello! I noticed you are reviewing our publishing options. How can I assist with your manuscript today?")
+  inactivityTimeoutMinutes      Int      @default(15)
+  enableInactivityWarning       Boolean  @default(true)
+
+  // 5. Operating Hours & Offline Form
+  enable24x7AlwaysOnline        Boolean  @default(true)
+  operatingHoursStart           String   @default("09:00")
+  operatingHoursEnd             String   @default("02:00")
+  operatingTimeZone             String   @default("America/New_York")
+  offlineFormHeadline           String   @default("Our Senior Publishing Specialists Are Currently Offline")
+  offlineFormSubheadline        String   @default("Leave your book details below and a senior editor will review your project first thing in the morning.")
+
+  // 7. Customer Satisfaction Rating (CSAT)
+  enableCsatSurvey              Boolean  @default(true)
+  csatRatingStyle               String   @default("5_star") // "5_star" | "thumbs"
+  csatPromptQuestion            String   @default("How was your publishing consultation experience today?")
+
+  // 8. Auto-Emailing Transcript
+  allowVisitorEmailTranscript   Boolean  @default(true)
+  autoEmailTranscriptOnResolve  Boolean  @default(false)
+  transcriptReplyToEmail        String   @default("publishing@apexpublishers.com")
+
+  // 9. Visitor Page-Path History (Breadcrumb Trail)
+  enablePagePathTracking        Boolean  @default(true)
+  maxPagePathHistory            Int      @default(10)
+
+  // 10. Live Rep Floor Concurrency & FRT Leaderboard
+  enableFrtTracking             Boolean  @default(true)
+  targetFrtSeconds              Int      @default(30)
+  criticalFrtAlertSeconds       Int      @default(60)
+  showFloorLeaderboardToReps    Boolean  @default(true)
+
+  // 11. Spammer & Competitor IP Blacklist
+  enableBlacklistFilter         Boolean  @default(true)
+  blockedVisitorMessage         String   @default("Live chat is currently unavailable from your network connection.")
+
+  // 12. Human-Friendly Sequential Reference Numbers
+  enableReferenceNumbers        Boolean  @default(true)
+  referenceNumberPrefix         String   @default("{BRAND}-")
+  referenceNumberDigits         Int      @default(5)
+
+  // 13. Pre-Chat Custom Field / Lead Gate Form
+  enablePreChatForm             Boolean  @default(false)
+  requirePreChatName            Boolean  @default(true)
+  requirePreChatEmail           Boolean  @default(true)
+  requirePreChatPhone           Boolean  @default(false)
+  requirePreChatGenre           Boolean  @default(false)
+  allowSkipPreChat              Boolean  @default(true)
+  preChatFormTitle              String   @default("Connect With Editorial Desk")
+  preChatFormSubtitle           String   @default("Tell us a little about yourself before starting chat.")
+
+  // 14. Chat Dispositions / Outcome Tagging
+  enableChatDispositions        Boolean  @default(true)
+  requireDispositionOnResolve   Boolean  @default(false)
+  customDispositionTags         String   @default("Agreement Reached / Deal Won,Follow-up Scheduled,Price Objection,Unqualified / No Budget,Ghostwriting Scope,Publishing Only,Competitor / Spam,General Inquiry")
+
+  // 15. Repeat Visitor Past Chat History
+  enableRepeatVisitorHistory    Boolean  @default(true)
+  maxPastSessionsDisplay        Int      @default(5)
+
+  // 16. Granular Rep Floor Statuses
+  enableGranularRepStatus       Boolean  @default(true)
+  wrapUpTimerMinutes            Int      @default(3)
+
+  // 17. Negative CSAT Supervisor Escalation
+  enableNegativeCsatAlert       Boolean  @default(true)
+  negativeCsatThreshold         Int      @default(2)
+  notifySupervisorsOnly         Boolean  @default(true)
+  negativeCsatAlertSound        Boolean  @default(true)
+
+  // 18. Targeted Proactive Playbooks & Conditional Triggers
+  enablePlaybookTriggers        Boolean  @default(true)
+  playbookTriggersJson          String?
+
+  // 19. Widget Visual Customizer & Position Styling Engine
+  enableWidgetCustomizer        Boolean  @default(true)
+  widgetPosition                String   @default("bottom-right") // "bottom-right" | "bottom-left"
+  widgetPrimaryColor            String   @default("#4f46e5")
+  widgetSecondaryColor          String   @default("#3b82f6")
+  widgetHeaderBackground        String   @default("#0f172a")
+  widgetBorderRadius            Int      @default(24)
+  widgetLauncherIcon            String   @default("chat") // "chat" | "sparkles" | "message-circle" | "help"
+  widgetLauncherText            String   @default("")
+  widgetCustomCss               String?
+
+  // 20. Lead Intake Taxonomies & Form Options
+  customGenres                  String?
+  customPublishingFormats       String?
+  customPublishingPlatforms     String?
+  customBookStageCategories     String?
+  customPublishingServices      String?
+  customBookCoverStatuses       String?
+  customPurchaseIntentOptions   String?
+  customPipelineStages          String?
+
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
+}
+
+// ----------------------------------------------------
+// 13. Spammer & Competitor IP / Network Blacklist
+// ----------------------------------------------------
+model BlacklistEntry {
+  id          String   @id @default(cuid())
+  ipAddress   String?
+  email       String?
+  visitorId   String?
+  reason      String   // "Competitor Scout" | "Troll / Abusive" | "Spam Bot" | "Prankster" | "Other"
+  notes       String?
+  blockedBy   String   // Rep / Owner name
+  isActive    Boolean  @default(true)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([ipAddress])
+  @@index([email])
+  @@index([isActive])
+}
+
+// ----------------------------------------------------
+// 14. Brand-Specific Live Chat Configuration & Customizer
+// ----------------------------------------------------
+model BrandChatConfig {
+  id                      String   @id @default(cuid())
+  brandId                 String   @unique
+  brand                   Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  // Visitor Reference Number Prefix & Format
+  referencePrefix         String   @default("APX-")
+  referenceDigits         Int      @default(5)
+
+  // Widget Visual Customizer & Styling Engine
+  widgetPrimaryColor      String   @default("#4f46e5")
+  widgetSecondaryColor    String   @default("#3b82f6")
+  widgetHeaderBackground  String   @default("#0f172a")
+  widgetBorderRadius      Int      @default(24)
+  widgetLauncherIcon      String   @default("chat")
+  widgetLauncherText      String   @default("")
+  widgetPosition          String   @default("bottom-right") // "bottom-right" | "bottom-left"
+  widgetCustomCss         String?
+
+  // Pre-Chat Custom Field / Lead Gate Form
+  enablePreChatForm       Boolean  @default(false)
+  requirePreChatName      Boolean  @default(true)
+  requirePreChatEmail     Boolean  @default(true)
+  requirePreChatPhone     Boolean  @default(false)
+  requirePreChatGenre     Boolean  @default(false)
+  allowSkipPreChat        Boolean  @default(true)
+  preChatTitle            String   @default("Connect With Editorial Desk")
+  preChatSubtitle         String   @default("Tell us a little about yourself before starting chat.")
+
+  // Automated Bot First Responder
+  enableBotGreeting       Boolean  @default(true)
+  botTriggerSeconds       Int      @default(30)
+  botGreetingMessage      String   @default("Hello! How can we assist with your manuscript today?")
+
+  // Auto-Email Transcript & Support Identity
+  autoEmailTranscript     Boolean  @default(false)
+  supportReplyToEmail     String?
+
+  // Per-Brand Notification Voices / Sound Presets
+  visitorAlertSound       String   @default("doorbell")
+  messageAlertSound       String   @default("chime_pulse")
+
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+
+// ----------------------------------------------------
+// 15. Dynamic PDF Contracts & Per-Brand Rep Signatures
+// ----------------------------------------------------
+model ContractTemplate {
+  id               String   @id @default(cuid())
+  title            String
+  contractType     String   @default("Agreement")
+  description      String?
+  brandId          String?  // null = available for all brands
+  fileUrl          String   // Uploaded source PDF path e.g. /api/uploads/...
+  fileName         String
+  fileSize         String
+  pageCount        Int      @default(1)
+  placeholdersJson String   @default("[]") // ContractPlaceholderField[]
+  defaultTerms     String?
+  createdById      String?
+  createdByName    String?
+  isActive         Boolean  @default(true)
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  dispatches       ContractDispatchLog[]
+
+  @@index([contractType])
+  @@index([brandId])
+}
+
+model ContractBrandSetup {
+  id               String   @id @default(cuid())
+  brandId          String
+  userId           String?  // null = brand-wide default setup
+  repPseudonym     String   @default("")
+  repTitle         String?
+  repEmail         String?
+  repPhone         String?
+  signatureText    String?  // Typed signature fallback
+  signatureDataUrl String?  // Drawn/uploaded PNG Data URL
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([brandId, userId])
+  @@index([brandId])
+}
+
+model ContractDispatchLog {
+  id                 String   @id @default(cuid())
+  contractTemplateId String
+  contractTitle      String
+  brandId            String?
+  brandName          String
+  leadId             String?
+  visitorId          String?
+  recipientName      String
+  recipientEmail     String?
+  repUserId          String?
+  repRealName        String?
+  repPseudonym       String
+  channel            String   // "chat" | "email" | "download"
+  customTermsApplied String?
+  filledValuesJson   String   @default("{}")
+  generatedPdfUrl    String
+  generatedFileName  String
+  sentAt             DateTime @default(now())
+
+  template           ContractTemplate @relation(fields: [contractTemplateId], references: [id], onDelete: Cascade)
+
+  @@index([contractTemplateId])
+  @@index([leadId])
+  @@index([sentAt])
+}
+
+// ----------------------------------------------------
+// 16. Payment Links & Checkout Tracking (Merchant-Ready)
+// ----------------------------------------------------
+model PaymentLinkRecord {
+  id               String    @id @default(cuid())
+  referenceCode    String    @unique
+  brandId          String?
+  brandName        String
+  leadId           String?
+  visitorId        String?
+  clientName       String
+  clientEmail      String?
+  clientPhone      String?
+  title            String
+  paymentType      String    @default("deposit") // "deposit" | "full" | "milestone" | "custom"
+  amount           Float     @default(0.0)
+  currency         String    @default("USD")
+  lineItemsJson    String    @default("[]") // Array<{ id, service, description?, price }>
+  packageId        String?
+  packageName      String?
+  notes            String?
+  merchantProvider String    @default("Pending Merchant Setup")
+  paymentUrl       String
+  status           String    @default("pending") // "pending" | "paid" | "expired" | "cancelled"
+  channel          String    @default("manual") // "chat" | "email" | "email_insert" | "manual"
+  repUserId        String?
+  repRealName      String?
+  repPseudonym     String
+  sentAt           DateTime  @default(now())
+  paidAt           DateTime?
+  updatedAt        DateTime  @updatedAt
+
+  @@index([leadId])
+  @@index([status])
+  @@index([sentAt])
+}
+
+// ----------------------------------------------------
+// 17. Reusable & Customizable Sales Service Packages
+// ----------------------------------------------------
+model SalesPackage {
+  id            String   @id @default(cuid())
+  name          String
+  category      String   @default("Bundle")
+  brandId       String?
+  description   String?
+  itemsJson     String   @default("[]") // Array<{ id, service, description?, price }>
+  totalAmount   Float    @default(0.0)
+  notes         String?
+  createdById   String?
+  createdByName String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([category])
+  @@index([brandId])
+}
+
+// ----------------------------------------------------
+// 18. AI Engine Configuration & Usage Tracking
+// ----------------------------------------------------
+model AiSettings {
+  id                    String    @id @default("global-ai-settings")
+  isEnabled             Boolean   @default(true)
+  provider              String    @default("gemini") // "gemini" | "openai" | "anthropic"
+  model                 String    @default("gemini-3.5-flash-lite")
+  apiKey                String?   // Optional UI override; falls back to GEMINI_API_KEY env var
+  temperature           Float     @default(0.4)
+  maxTokens             Int       @default(1024)
+  systemPrompt          String    @default("You are a sharp, ethical sales & editorial assistant inside an agency publishing CRM. Write naturally, concisely, and always maintain the active brand identity and rep pseudonym.")
+  totalRequests         Int       @default(0)
+  totalInputTokens      Int       @default(0)
+  totalOutputTokens     Int       @default(0)
+  estimatedCostUsd      Float     @default(0.0)
+  lastTestedAt          DateTime?
+  lastTestStatus        String?
+  lastError             String?
+  updatedAt             DateTime  @updatedAt
+}
+
+// ----------------------------------------------------
+// 19. Automatic End-of-Conversation Chat Summaries
+// ----------------------------------------------------
+model ChatSummary {
+  id                   String    @id @default(cuid())
+  visitorId            String
+  leadId               String?
+  interactionId        String?
+  brandId              String?
+  brandName            String    @default("Publishing Agency")
+  authorName           String    @default("Visitor")
+  repPseudonym         String?
+  repRealName          String?
+  channel              String    @default("Website Chat") // "Website Chat" | "Phone Call" | "Text / SMS"
+  direction            String?   // "inbound" | "outbound" | "internal"
+  conversationNumber   Int       @default(1)
+  title                String
+  summaryPointsJson    String    @default("[]") // JSON string[] of bullet points
+  rawTranscript        String?
+  outcome              String?
+  triggerReason        String    @default("resolved") // "resolved" | "visitor_left" | "csat" | "manual_call" | "manual_sms"
+  messageCount         Int       @default(0)
+  lastMessageId        String?
+  lastMessageAt        DateTime?
+  aiModel              String?
+  endedAt              DateTime  @default(now())
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([visitorId, endedAt])
+  @@index([leadId, endedAt])
+  @@index([interactionId])
+  @@index([endedAt])
+}
+
+// ----------------------------------------------------
+// 20. Unified Actionable Notifications & 2h Follow-up SLAs
+// ----------------------------------------------------
+model AppNotification {
+  id            String   @id @default(cuid())
+  dedupKey      String   @unique
+  recipientId   String?  // Null when broadcast to roleScope ("owner" | "supervisor")
+  roleScope     String   @default("user") // "user" | "owner" | "supervisor"
+  category      String   // "csat_alert" | "followup_checkin" | "followup_missed" | "lead_entertained" | "lead_coverage" | "chat_reroute" | "lead_transfer" | "inbound_reply" | "lead_online" | "contract_signed" | "payment_paid" | "staff_approval"
+  severity      String   @default("info") // "urgent" | "warning" | "info" | "success"
+  title         String
+  message       String
+  brandName     String?
+  leadId        String?
+  visitorId     String?
+  followupId    String?
+  actionPhone   String?
+  metadataJson  String?
+  isRead        Boolean  @default(false)
+  isDismissed   Boolean  @default(false)
+  actionStatus  String?  // "pending" | "resolved"
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([recipientId, isDismissed, createdAt])
+  @@index([roleScope, isDismissed, createdAt])
+  @@index([category, createdAt])
+}
+

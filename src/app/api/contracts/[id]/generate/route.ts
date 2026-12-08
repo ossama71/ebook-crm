@@ -5,6 +5,7 @@ import { generateFilledContractPdf } from "@/lib/contractPdf";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import type { ContractPlaceholderField } from "@/types/contracts";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(
   request: NextRequest,
@@ -305,9 +306,6 @@ export async function POST(
       dispatchLog,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to generate contract PDF" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API contracts/[id]/generate/route.ts", "Failed to generate contract PDF");
   }
 }

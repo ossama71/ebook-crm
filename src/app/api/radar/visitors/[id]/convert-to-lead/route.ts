@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(
   request: NextRequest,
@@ -255,9 +256,6 @@ export async function POST(
       lead: newLead,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to convert lead" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/[id]/convert-to-lead/route.ts", "Failed to convert lead");
   }
 }

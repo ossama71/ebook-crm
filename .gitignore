@@ -7,6 +7,7 @@ node_modules
 public/uploads
 prisma/*.db
 prisma/*.db-*
+prisma/master-control.json
 *.tsbuildinfo
 
 /src/generated/prisma

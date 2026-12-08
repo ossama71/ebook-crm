@@ -1,13 +1,20 @@
 import { PrismaClient } from "@prisma/client";
+import { getTenantStore } from "./tenantContext";
+import { getDefaultPrismaClient } from "./tenantDb";
 
-const globalForPrisma = globalThis as unknown as {
-  prisma: PrismaClient | undefined;
-};
+export function getActivePrisma(): PrismaClient {
+  return (getTenantStore()?.prismaClient as PrismaClient) || getDefaultPrismaClient();
+}
 
-export const prisma =
-  globalForPrisma.prisma ??
-  new PrismaClient({
-    log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
-  });
+const dummyTarget = {} as PrismaClient;
 
-if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
+export const prisma: PrismaClient = new Proxy(dummyTarget, {
+  get(_target, prop) {
+    const active = getActivePrisma() as any;
+    const value = Reflect.get(active, prop);
+    if (typeof value === "function") {
+      return value.bind(active);
+    }
+    return value;
+  },
+});

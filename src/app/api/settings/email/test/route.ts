@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { testSmtpConfiguration } from "@/lib/email";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
+import { sanitizeErrorText } from "@/lib/errorMessages";
 
 export async function POST(request: NextRequest) {
   try {
@@ -31,14 +33,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: result.success,
       diagnostics: result.diagnostics,
-      error: result.error,
+      error: result.error ? sanitizeErrorText(result.error, "SMTP connection test failed. Please check host, port, and credentials.") : undefined,
       latencyMs: result.latencyMs,
       messageId: result.messageId,
     });
   } catch (error: any) {
-    return NextResponse.json(
-      { success: false, error: error?.message || "Failed to execute SMTP test" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "POST /api/settings/email/test", "Failed to execute SMTP connection test.");
   }
 }

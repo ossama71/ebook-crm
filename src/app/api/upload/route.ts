@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { writeFile, mkdir } from "fs/promises";
 import path from "path";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
+import { saveUploadedObject } from "@/lib/objectStorage";
 
 export async function POST(request: NextRequest) {
   try {
@@ -21,15 +22,16 @@ export async function POST(request: NextRequest) {
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
 
-    const uploadsDir = path.join(process.cwd(), "public", "uploads");
-    await mkdir(uploadsDir, { recursive: true });
-
     const originalName = file.name || "file";
     const sanitizedName = originalName.replace(/[^a-zA-Z0-9._-]/g, "_");
     const uniqueFileName = `${Date.now()}-${sanitizedName}`;
-    const filePath = path.join(uploadsDir, uniqueFileName);
 
-    await writeFile(filePath, buffer);
+    const stored = await saveUploadedObject({
+      tenantId: sessionUser.tenantId,
+      fileName: uniqueFileName,
+      buffer,
+      contentType: file.type || "application/octet-stream",
+    });
 
     const sizeStr =
       file.size < 1024
@@ -41,16 +43,14 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      url: `/api/uploads/${uniqueFileName}`,
+      url: stored.url,
       fileName: originalName,
       fileSize: sizeStr,
       fileType: fileExt,
       category,
+      storageProvider: stored.provider,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Upload failed" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API upload/route.ts", "Upload failed");
   }
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(request: NextRequest) {
   try {
@@ -19,10 +20,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ success: true, entries });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load blacklist" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/blacklist/route.ts", "Failed to load blacklist");
   }
 }
 
@@ -82,10 +80,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, entry });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to add blacklist entry" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/blacklist/route.ts", "Failed to add blacklist entry");
   }
 }
 
@@ -115,9 +110,6 @@ export async function DELETE(request: NextRequest) {
 
     return NextResponse.json({ success: true, message: "Entry unbanned and removed from blacklist." });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to remove blacklist entry" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/blacklist/route.ts", "Failed to remove blacklist entry");
   }
 }

@@ -12,6 +12,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import type { EmailAiTone, EmailAiLength } from "@/lib/aiPrompts";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 
 interface AiEmailAssistantPanelProps {
   mode: "individual" | "campaign_template";
@@ -131,9 +132,9 @@ export function AiEmailAssistantPanel({
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to generate email");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to generate email with AI.", data));
       }
 
       const used = Array.isArray(data.personalizationPointsUsed)
@@ -157,7 +158,7 @@ export function AiEmailAssistantPanel({
         purposeUsed: purpose.trim(),
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "AI generation failed");
+      setErrorMsg(getFriendlyErrorMessage(err, "AI email generation failed."));
     } finally {
       setIsGenerating(false);
     }

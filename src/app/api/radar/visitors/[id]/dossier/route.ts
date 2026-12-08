@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(
   request: NextRequest,
@@ -90,9 +91,6 @@ export async function POST(
       visitor: updatedVisitor,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update dossier" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/[id]/dossier/route.ts", "Failed to update dossier");
   }
 }

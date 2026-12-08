@@ -3,6 +3,7 @@ import { writeFile, mkdir } from "fs/promises";
 import path from "path";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -33,10 +34,7 @@ export async function GET() {
       categories,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load work samples" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API work-samples/route.ts", "Failed to load work samples");
   }
 }
 
@@ -137,10 +135,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: false, error: "Invalid action" }, { status: 400 });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to save work sample" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API work-samples/route.ts", "Failed to save work sample");
   }
 }
 
@@ -175,9 +170,6 @@ export async function DELETE(request: NextRequest) {
     await prisma.workSample.delete({ where: { id } });
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API work-samples/route.ts", "Failed to delete");
   }
 }

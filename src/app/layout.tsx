@@ -8,9 +8,12 @@ import { VoiceCallProvider } from "@/context/VoiceCallContext";
 import { RadarNotificationProvider } from "@/context/RadarNotificationContext";
 import { AppShell } from "@/components/layout/AppShell";
 
+import { SAAS_NAME, SAAS_SLOGAN } from "@/lib/branding";
+
 export const metadata: Metadata = {
-  title: "OmniPublish BPO Cockpit | Multi-Brand Sales Floor",
-  description: "Sales cockpit and employee management for multi-brand eBook & ghostwriting agencies.",
+  title: `${SAAS_NAME} — ${SAAS_SLOGAN}`,
+  description:
+    "AI Powered Sales Solution for Self Publishing Agency. Increase sales team productivity, boost conversion rates, and collect deposits faster.",
 };
 
 export default function RootLayout({

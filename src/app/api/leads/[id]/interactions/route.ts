@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { resolveRepDisplayFromLabel } from "@/lib/repIdentity";
+import { apiErrorResponse } from "@/lib/apiError";
 import {
   recordLeadInteraction,
   resolveStructuredAttribution,
@@ -69,10 +70,7 @@ export async function GET(
 
     return NextResponse.json({ success: true, interactions });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load interactions" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API leads/[id]/interactions/route.ts", "Failed to load interactions");
   }
 }
 
@@ -255,9 +253,6 @@ export async function POST(
 
     return NextResponse.json({ success: true, interaction });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to record interaction" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API leads/[id]/interactions/route.ts", "Failed to record interaction");
   }
 }

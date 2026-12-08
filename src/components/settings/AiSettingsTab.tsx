@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from "react";
 import {
   Sparkles,
-  Key,
   Save,
   Play,
   Loader2,
@@ -11,7 +10,9 @@ import {
   AlertCircle,
   RotateCcw,
   Activity,
+  ShieldCheck,
 } from "lucide-react";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 
 interface AiModelEntry {
   provider: "gemini" | "openai" | "anthropic";
@@ -30,8 +31,8 @@ interface AiSettingsData {
   maxTokens: number;
   systemPrompt: string;
   hasApiKey: boolean;
-  apiKeySource: "saved" | "env" | "none";
-  maskedApiKey: string;
+  apiKeySource: "platform" | "none";
+  configuredProviders?: Record<"gemini" | "openai" | "anthropic", boolean>;
   totalRequests: number;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -44,7 +45,6 @@ interface AiSettingsData {
 export function AiSettingsTab() {
   const [settings, setSettings] = useState<AiSettingsData | null>(null);
   const [catalog, setCatalog] = useState<AiModelEntry[]>([]);
-  const [apiKeyInput, setApiKeyInput] = useState("");
   const [testPrompt, setTestPrompt] = useState(
     "Write a 1-sentence friendly greeting for an author visiting our publishing desk."
   );
@@ -70,11 +70,15 @@ export function AiSettingsTab() {
     setIsLoading(true);
     try {
       const res = await fetch("/api/settings/ai", { cache: "no-store" });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setSettings(data.settings);
-        setCatalog(data.catalog || []);
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNotice("err", await extractApiErrorMessage(res, "Failed to load AI configuration.", data));
+        return;
       }
+      setSettings(data.settings);
+      setCatalog(data.catalog || []);
+    } catch (err) {
+      showNotice("err", getFriendlyErrorMessage(err, "Unable to load AI settings."));
     } finally {
       setIsLoading(false);
     }
@@ -111,55 +115,41 @@ export function AiSettingsTab() {
           isEnabled: settings.isEnabled,
           provider: settings.provider,
           model: settings.model,
-          apiKey: apiKeyInput.trim() || undefined,
           temperature: settings.temperature,
           maxTokens: settings.maxTokens,
           systemPrompt: settings.systemPrompt,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        showNotice("err", data.error || "Failed to save AI settings");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNotice("err", await extractApiErrorMessage(res, "Failed to save AI settings.", data));
         return;
       }
       setSettings(data.settings);
-      setApiKeyInput("");
       showNotice("ok", "AI Engine configuration saved");
-    } catch {
-      showNotice("err", "Network error saving AI settings");
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleClearSavedKey = async () => {
-    setIsSaving(true);
-    try {
-      const res = await fetch("/api/settings/ai", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clearSavedKey: true }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setSettings(data.settings);
-        showNotice("ok", "Cleared custom key override (using .env if present)");
-      }
+    } catch (err) {
+      showNotice("err", getFriendlyErrorMessage(err, "Unable to save AI settings right now."));
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleResetUsage = async () => {
-    const res = await fetch("/api/settings/ai", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ resetUsage: true }),
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      setSettings(data.settings);
-      showNotice("ok", "Usage counters reset");
+    try {
+      const res = await fetch("/api/settings/ai", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resetUsage: true }),
+      });
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
+        setSettings(data.settings);
+        showNotice("ok", "Usage counters reset");
+      } else {
+        showNotice("err", await extractApiErrorMessage(res, "Failed to reset usage counters.", data));
+      }
+    } catch (err) {
+      showNotice("err", getFriendlyErrorMessage(err, "Unable to reset usage counters."));
     }
   };
 
@@ -174,12 +164,11 @@ export function AiSettingsTab() {
           prompt: testPrompt,
           provider: settings.provider,
           model: settings.model,
-          apiKey: apiKeyInput.trim() || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        showNotice("err", data.error || "AI test failed");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNotice("err", await extractApiErrorMessage(res, "AI connection test failed.", data));
         await loadSettings();
         return;
       }
@@ -192,8 +181,8 @@ export function AiSettingsTab() {
       });
       showNotice("ok", `Live response received from ${data.model} in ${data.latencyMs}ms`);
       await loadSettings();
-    } catch {
-      showNotice("err", "Network error testing AI connection");
+    } catch (err) {
+      showNotice("err", getFriendlyErrorMessage(err, "Network error testing AI connection."));
     } finally {
       setIsTesting(false);
     }
@@ -226,10 +215,10 @@ export function AiSettingsTab() {
               }`}
             >
               {settings.hasApiKey && settings.isEnabled
-                ? `Connected (${settings.apiKeySource === "env" ? ".env" : "Saved Key"})`
+                ? "Connected (Platform Managed)"
                 : !settings.isEnabled
                 ? "Disabled"
-                : "No API Key"}
+                : "Unavailable"}
             </span>
           </div>
         </div>
@@ -315,9 +304,9 @@ export function AiSettingsTab() {
                 }
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-900 cursor-pointer"
               >
-                <option value="gemini">Google Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic Claude</option>
+                <option value="gemini">Google Gemini (Platform AI)</option>
+                {settings.configuredProviders?.openai && <option value="openai">OpenAI (Platform AI)</option>}
+                {settings.configuredProviders?.anthropic && <option value="anthropic">Anthropic Claude (Platform AI)</option>}
               </select>
             </div>
 
@@ -347,40 +336,25 @@ export function AiSettingsTab() {
               </select>
             </div>
 
-            <div className="sm:col-span-2">
-              <div className="flex items-center justify-between mb-1">
-                <label className="font-bold text-slate-700 flex items-center gap-1">
-                  <Key className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>API Key</span>
-                </label>
-                {settings.hasApiKey && (
-                  <span className="text-[11px] font-mono text-emerald-700 font-bold">
-                    Active: {settings.maskedApiKey} ({settings.apiKeySource})
+            <div className="sm:col-span-2 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-indigo-900">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                <div>
+                  <span className="font-bold block">Platform-Managed AI Credentials</span>
+                  <span className="text-[11px] text-indigo-700">
+                    Your workspace automatically uses the platform&apos;s built-in AI API engine. No external API key entry is required.
                   </span>
-                )}
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="password"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder={
-                    settings.hasApiKey
-                      ? "Leave blank to keep active key, or paste a new key to replace..."
-                      : "Paste API key here..."
-                  }
-                  className="flex-1 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white font-mono text-slate-900"
-                />
-                {settings.apiKeySource === "saved" && (
-                  <button
-                    type="button"
-                    onClick={handleClearSavedKey}
-                    className="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
-                  >
-                    Use .env Key
-                  </button>
-                )}
-              </div>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                  settings.hasApiKey
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-amber-100 text-amber-800"
+                }`}
+              >
+                {settings.hasApiKey ? "Active" : "Not Provisioned"}
+              </span>
             </div>
 
             <div>

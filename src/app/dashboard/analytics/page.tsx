@@ -6,6 +6,7 @@ import { useAuth } from "@/context/AuthContext";
 import { NegotiationLead } from "@/types/radar";
 import { getStoredNegotiationLeads } from "@/utils/leadStorage";
 import { Skeleton, ErrorStateCard } from "@/components/common/Skeleton";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   TrendingUp,
   Award,
@@ -45,12 +46,14 @@ export default function AnalyticsPage() {
     setFetchError(null);
     try {
       const res = await fetch("/api/leads");
-      if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.leads)) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to load live performance analytics.", data));
+      }
+      if (data?.success && Array.isArray(data.leads)) {
         setLeads(data.leads);
-      } else if (data.error) {
-        throw new Error(data.error);
+      } else if (data?.error) {
+        throw new Error(getFriendlyErrorMessage(data.error, "Failed to load live performance analytics."));
       }
     } catch (err: any) {
       console.error("Failed to load analytics leads:", err);
@@ -58,7 +61,7 @@ export default function AnalyticsPage() {
       if (local && local.length > 0) {
         setLeads(local);
       } else {
-        setFetchError(err.message || "Failed to load live performance analytics");
+        setFetchError(getFriendlyErrorMessage(err, "Failed to load live performance analytics."));
       }
     } finally {
       setIsLoading(false);

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 const DEFAULT_TEMPLATES = [
   {
@@ -92,10 +93,7 @@ export async function GET() {
 
     return NextResponse.json({ success: true, templates });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load templates" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/templates/route.ts", "Failed to load templates");
   }
 }
 
@@ -125,10 +123,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, template: tpl });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create template" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/templates/route.ts", "Failed to create template");
   }
 }
 
@@ -176,10 +171,7 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({ success: true, template: updated });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update template" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/templates/route.ts", "Failed to update template");
   }
 }
 
@@ -210,9 +202,6 @@ export async function DELETE(request: NextRequest) {
     await prisma.dbEmailTemplate.delete({ where: { id } });
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete template" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/templates/route.ts", "Failed to delete template");
   }
 }

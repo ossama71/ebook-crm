@@ -28,6 +28,7 @@ import { evaluateLeadTimeWindow } from "@/utils/timezoneWindow";
 import { getLeadAttemptSummary } from "@/utils/campaignSegmentation";
 import { Portal } from "@/components/common/Portal";
 import { Skeleton, ErrorStateCard } from "@/components/common/Skeleton";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   Megaphone,
   Folder,
@@ -186,30 +187,32 @@ export default function CampaignsPage() {
         fetch("/api/campaigns"),
       ]);
 
-      if (!leadsRes.ok) throw new Error(`Failed loading leads (${leadsRes.status})`);
+      const leadsData = await safeParseResponseJson(leadsRes);
+      if (!leadsRes.ok) {
+        throw new Error(await extractApiErrorMessage(leadsRes, "Failed loading campaign leads.", leadsData));
+      }
 
-      const leadsData = await leadsRes.json();
-      if (leadsData.success && Array.isArray(leadsData.leads)) {
+      if (leadsData?.success && Array.isArray(leadsData.leads)) {
         const mapped = leadsData.leads.map(mapDbLeadToNegotiationLead);
         saveStoredNegotiationLeads(mapped);
         setAllLeads(mapped);
       }
 
       if (catsRes.ok) {
-        const catsData = await catsRes.json();
-        if (catsData.success && Array.isArray(catsData.categories)) {
+        const catsData = await safeParseResponseJson(catsRes);
+        if (catsData?.success && Array.isArray(catsData.categories)) {
           setCategories(catsData.categories);
         }
       }
 
       if (campsRes.ok) {
-        const campsData = await campsRes.json();
-        if (campsData.success && Array.isArray(campsData.campaigns)) {
+        const campsData = await safeParseResponseJson(campsRes);
+        if (campsData?.success && Array.isArray(campsData.campaigns)) {
           setCampaigns(campsData.campaigns);
         }
       }
     } catch (err: any) {
-      setFetchError(err.message || "Failed to load campaigns workspace");
+      setFetchError(getFriendlyErrorMessage(err, "Failed to load campaigns workspace."));
     } finally {
       setIsLoading(false);
     }
@@ -376,9 +379,9 @@ export default function CampaignsPage() {
           description: categoryDescInput.trim() || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        toast.error(data.error || "Failed to save category");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        toast.error(await extractApiErrorMessage(res, "Failed to save category.", data));
         return;
       }
       toast.success(editingCategory ? "Category updated" : `Category "${data.category.name}" created`);
@@ -387,8 +390,8 @@ export default function CampaignsPage() {
       if (!editingCategory && data.category?.id) {
         setSelectedCategoryId(data.category.id);
       }
-    } catch {
-      toast.error("Failed to save category");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to save category."));
     } finally {
       setIsSavingCategory(false);
     }
@@ -401,16 +404,16 @@ export default function CampaignsPage() {
     setIsMutating(true);
     try {
       const res = await fetch(`/api/campaigns/categories/${cat.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         toast.success(`Category "${cat.name}" deleted. Leads moved back to Unassigned.`);
         if (selectedCategoryId === cat.id) setSelectedCategoryId("unassigned");
         await loadAllData();
       } else {
-        toast.error(data.error || "Failed to delete category");
+        toast.error(await extractApiErrorMessage(res, "Failed to delete category.", data));
       }
-    } catch {
-      toast.error("Failed to delete category");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to delete category."));
     } finally {
       setDeletingCategoryId(null);
       setIsMutating(false);
@@ -435,8 +438,8 @@ export default function CampaignsPage() {
           targetCategoryId: targetCategoryId || null,
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setSelectedLeadIds(new Set());
         if (targetAction === "move_to_followups") {
           toast.success(`Moved ${leadIds.length} lead(s) to Follow-ups pipeline`);
@@ -451,8 +454,10 @@ export default function CampaignsPage() {
         }
         await loadAllData();
       } else {
-        toast.error(data.error || "Action failed");
+        toast.error(await extractApiErrorMessage(res, "Failed to update lead assignment.", data));
       }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to update lead assignment."));
     } finally {
       setIsMutating(false);
     }
@@ -512,10 +517,10 @@ export default function CampaignsPage() {
         toast.success(`Campaign ${nextStatus === "paused" ? "paused" : "resumed"}`);
         await loadAllData();
       } else {
-        toast.error("Failed to update campaign status");
+        toast.error(await extractApiErrorMessage(res, "Failed to update campaign status."));
       }
-    } catch {
-      toast.error("Failed to update campaign status");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to update campaign status."));
     } finally {
       setTogglingCampaignId(null);
     }
@@ -530,11 +535,10 @@ export default function CampaignsPage() {
         toast.success(`Deleted campaign "${campaign.name}"`);
         await loadAllData();
       } else {
-        const data = await res.json().catch(() => ({}));
-        toast.error(data.error || "Failed to delete campaign");
+        toast.error(await extractApiErrorMessage(res, "Failed to delete campaign."));
       }
-    } catch {
-      toast.error("Failed to delete campaign");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to delete campaign."));
     } finally {
       setDeletingCampaignId(null);
     }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET() {
   try {
@@ -27,10 +28,7 @@ export async function GET() {
       updatedAt: user?.floorStatusUpdatedAt || null,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load rep status" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/rep-status/route.ts", "Failed to load rep status");
   }
 }
 
@@ -83,9 +81,6 @@ export async function POST(request: NextRequest) {
       message: `Status updated to ${updated.floorAvailability}`,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update rep status" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/rep-status/route.ts", "Failed to update rep status");
   }
 }

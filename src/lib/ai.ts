@@ -97,11 +97,8 @@ export async function getOrCreateAiSettings() {
 
 export function resolveEffectiveApiKey(
   provider: string,
-  savedKey?: string | null
-): { apiKey: string; source: "saved" | "env" | "none" } {
-  if (savedKey && savedKey.trim()) {
-    return { apiKey: savedKey.trim(), source: "saved" };
-  }
+  _savedKey?: string | null
+): { apiKey: string; source: "platform" | "none" } {
   const envKey =
     provider === "openai"
       ? process.env.OPENAI_API_KEY
@@ -109,9 +106,17 @@ export function resolveEffectiveApiKey(
       ? process.env.ANTHROPIC_API_KEY
       : process.env.GEMINI_API_KEY;
   if (envKey && envKey.trim()) {
-    return { apiKey: envKey.trim(), source: "env" };
+    return { apiKey: envKey.trim(), source: "platform" };
   }
   return { apiKey: "", source: "none" };
+}
+
+export function getConfiguredPlatformProviders(): Record<AiProvider, boolean> {
+  return {
+    gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    openai: Boolean(process.env.OPENAI_API_KEY?.trim()),
+    anthropic: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
+  };
 }
 
 function estimateCostUsd(modelId: string, inputTokens: number, outputTokens: number): number {
@@ -185,12 +190,10 @@ export async function generateAiText(params: GenerateAiParams): Promise<Generate
 
   const provider = (params.providerOverride || settings.provider || "gemini") as AiProvider;
   let model = params.modelOverride || settings.model || "gemini-3.5-flash-lite";
-  const resolved = params.apiKeyOverride?.trim()
-    ? { apiKey: params.apiKeyOverride.trim(), source: "saved" as const }
-    : resolveEffectiveApiKey(provider, settings.apiKey);
+  const resolved = resolveEffectiveApiKey(provider);
 
   if (!resolved.apiKey) {
-    throw new Error(`Missing API key for provider "${provider}". Add it in Settings → AI Engine.`);
+    throw new Error(`Platform AI key for "${provider}" is not configured on this server.`);
   }
 
   const temperature = params.temperature ?? settings.temperature ?? 0.4;

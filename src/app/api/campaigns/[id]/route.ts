@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function PATCH(
   request: NextRequest,
@@ -42,10 +43,7 @@ export async function PATCH(
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update campaign" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/[id]/route.ts", "Failed to update campaign");
   }
 }
 
@@ -69,9 +67,6 @@ export async function DELETE(
     await prisma.outreachCampaign.delete({ where: { id } });
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete campaign" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/[id]/route.ts", "Failed to delete campaign");
   }
 }

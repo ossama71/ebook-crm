@@ -5,6 +5,7 @@ import { TimelineEventItem } from "@/types/radar";
 import { resolveRepDisplayFromLabel } from "@/lib/repIdentity";
 import { syncChatSummariesToLeadInteractionsForLead } from "@/lib/chatSummarizer";
 import { formatClientLocalTime } from "@/utils/timezoneWindow";
+import { apiErrorResponse } from "@/lib/apiError";
 
 function formatEventTime(dateInput: Date | string): string {
   const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
@@ -328,9 +329,6 @@ export async function GET(
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load timeline" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API leads/[id]/timeline/route.ts", "Failed to load timeline");
   }
 }

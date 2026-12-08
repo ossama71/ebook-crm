@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
+import { apiErrorResponse } from "@/lib/apiError";
 
 function safeParseJson(raw?: string | null): Record<string, any> {
   if (!raw) return {};
@@ -58,10 +59,7 @@ export async function GET() {
       })),
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load campaigns" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/route.ts", "Failed to load campaigns");
   }
 }
 
@@ -128,9 +126,6 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create campaign" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/route.ts", "Failed to create campaign");
   }
 }

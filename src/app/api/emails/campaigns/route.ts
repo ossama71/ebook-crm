@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { apiErrorResponse } from "@/lib/apiError";
 
 const DEFAULT_CAMPAIGNS = [
   {
@@ -76,9 +77,6 @@ export async function GET() {
 
     return NextResponse.json({ success: true, campaigns });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load campaigns" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/campaigns/route.ts", "Failed to load campaigns");
   }
 }

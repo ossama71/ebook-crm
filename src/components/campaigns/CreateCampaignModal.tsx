@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import type { Editor } from "@tiptap/react";
 import { Portal } from "@/components/common/Portal";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import TipTapEmailEditor from "@/components/emails/TipTapEmailEditor";
 import { CampaignCategoryItem, OutreachCampaignItem } from "@/types/radar";
 import { BrandInfo } from "@/types/auth";
@@ -586,9 +587,9 @@ export function CreateCampaignModal({
             emailAttachments.length > 0 ? JSON.stringify(emailAttachments) : null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.template) {
-        setErrorMsg(data.error || "Failed to save template");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success || !data?.template) {
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to save template.", data));
         return;
       }
       setDbTemplates((prev) => [...prev, data.template]);
@@ -596,8 +597,8 @@ export function CreateCampaignModal({
       setShowCreatePreset(false);
       setNewPresetName("");
       showTempNotice(`Created template "${data.template.title}"`);
-    } catch {
-      setErrorMsg("Network error saving template");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to save template."));
     } finally {
       setIsSavingPreset(false);
     }
@@ -625,17 +626,17 @@ export function CreateCampaignModal({
             emailAttachments.length > 0 ? JSON.stringify(emailAttachments) : null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.template) {
-        setErrorMsg(data.error || "Failed to update template");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success || !data?.template) {
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to update template.", data));
         return;
       }
       setDbTemplates((prev) =>
         prev.map((t) => (t.id === data.template.id ? data.template : t))
       );
       showTempNotice(`Saved changes to "${data.template.title}"`);
-    } catch {
-      setErrorMsg("Network error updating template");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to update template."));
     } finally {
       setIsSavingPreset(false);
     }
@@ -648,16 +649,16 @@ export function CreateCampaignModal({
       const res = await fetch(`/api/emails/templates?id=${encodeURIComponent(templateId)}`, {
         method: "DELETE",
       });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setDbTemplates((prev) => prev.filter((t) => t.id !== templateId));
         setEmailPreset("preset::custom");
         showTempNotice("Template deleted");
       } else {
-        setErrorMsg(data.error || "Failed to delete template");
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to delete template.", data));
       }
-    } catch {
-      setErrorMsg("Network error deleting template");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to delete template."));
     } finally {
       setIsDeletingPreset(false);
     }
@@ -735,15 +736,15 @@ export function CreateCampaignModal({
           config,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        setErrorMsg(data.error || "Failed to save campaign");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to save campaign.", data));
         return;
       }
       onCreated(data.campaign);
       onClose();
-    } catch {
-      setErrorMsg("Network error saving campaign");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to save campaign right now."));
     } finally {
       setIsSaving(false);
     }

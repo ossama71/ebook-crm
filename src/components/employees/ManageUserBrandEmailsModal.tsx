@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { StaffUser } from "@/types/auth";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   X,
   Mail,
@@ -62,11 +63,14 @@ export function ManageUserBrandEmailsModal({
       setLoading(true);
       try {
         const res = await fetch(`/api/personas?userId=${encodeURIComponent(user.id)}`);
-        const data = await res.json();
+        const data = await safeParseResponseJson(res);
         if (!active) return;
+        if (!res.ok) {
+          toast.error(await extractApiErrorMessage(res, "Failed to load brand identities.", data));
+        }
 
         const targetBrands =
-          data.allowedBrands && data.allowedBrands.length > 0
+          data?.allowedBrands && data.allowedBrands.length > 0
             ? data.allowedBrands
             : user.role === "owner"
             ? brands
@@ -75,7 +79,7 @@ export function ManageUserBrandEmailsModal({
                   user.assignedBrandIds?.includes(b.id) || user.assignedBrandId === b.id
               );
 
-        const personasList: any[] = data.personas || [];
+        const personasList: any[] = data?.personas || [];
         const byBrand = new Map(personasList.map((p) => [p.brandId, p]));
 
         const built: PersonaFormRow[] = targetBrands.map((b: any) => {
@@ -102,6 +106,8 @@ export function ManageUserBrandEmailsModal({
           };
         });
         setRows(built);
+      } catch (err) {
+        if (active) toast.error(getFriendlyErrorMessage(err, "Unable to load brand identities."));
       } finally {
         if (active) setLoading(false);
       }
@@ -111,7 +117,7 @@ export function ManageUserBrandEmailsModal({
     return () => {
       active = false;
     };
-  }, [isOpen, user, brands]);
+  }, [isOpen, user, brands, toast]);
 
   if (!isOpen || !user) return null;
 
@@ -144,15 +150,17 @@ export function ManageUserBrandEmailsModal({
           smtpPassword: row.smtpPassword,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        toast.error(data.error || "Failed to save brand identity");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        toast.error(await extractApiErrorMessage(res, "Failed to save brand identity.", data));
         return;
       }
       setSavedBrandId(row.brandId);
       setTimeout(() => setSavedBrandId(null), 2200);
       toast.success(`Saved ${row.pseudonymName} (${row.brandEmail}) for ${row.brandName}`);
       await refreshEmployees();
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to save brand identity."));
     } finally {
       setSavingBrandId(null);
     }
@@ -179,12 +187,14 @@ export function ManageUserBrandEmailsModal({
           brandName: row.brandName,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         toast.success(`SMTP verified for ${row.brandEmail}!`);
       } else {
-        toast.error(data.error || "SMTP verification failed");
+        toast.error(await extractApiErrorMessage(res, "SMTP verification failed.", data));
       }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to test SMTP connection."));
     } finally {
       setTestingBrandId(null);
     }

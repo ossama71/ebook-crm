@@ -179,7 +179,7 @@ export function NegotiationTimelineModal({
     setIsLoading(true);
 
     fetch(`/api/leads/${lead.id}/timeline`)
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json().catch(() => null) : null))
       .then((data) => {
         if (data?.success && Array.isArray(data.events)) {
           setEvents(data.events);

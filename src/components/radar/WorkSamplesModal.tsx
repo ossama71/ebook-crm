@@ -7,6 +7,7 @@ import {
   WorkSampleItem,
 } from "@/types/radar";
 import { Portal } from "@/components/common/Portal";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   Paperclip,
   X,
@@ -72,15 +73,19 @@ export function WorkSamplesModal({
     setErrorMsg(null);
     try {
       const res = await fetch("/api/work-samples");
-      const data = await res.json();
-      if (res.ok && data.success && Array.isArray(data.categories)) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to load your work samples.", data));
+        return;
+      }
+      if (Array.isArray(data.categories)) {
         setCategories(data.categories);
         if (data.categories.length > 0 && !sampleCategoryId) {
           setSampleCategoryId(data.categories[0].id);
         }
       }
-    } catch {
-      setErrorMsg("Failed to load your work samples.");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Failed to load your work samples."));
     } finally {
       setIsLoading(false);
     }
@@ -105,18 +110,18 @@ export function WorkSamplesModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "create_category", name: newCategoryName.trim() }),
       });
-      const data = await res.json();
-      if (res.ok && data.success && data.category) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data?.category) {
         setCategories(prev => [...prev, data.category]);
         setSelectedCategoryId(data.category.id);
         setSampleCategoryId(data.category.id);
         setNewCategoryName("");
         setIsCreatingCategory(false);
       } else {
-        setErrorMsg(data.error || "Could not create category");
+        setErrorMsg(await extractApiErrorMessage(res, "Could not create category.", data));
       }
-    } catch {
-      setErrorMsg("Failed to create category");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Failed to create category."));
     } finally {
       setIsSavingCategory(false);
     }
@@ -144,9 +149,9 @@ export function WorkSamplesModal({
         const formData = new FormData();
         formData.append("file", selectedFile);
         const upRes = await fetch("/api/upload", { method: "POST", body: formData });
-        const upData = await upRes.json();
-        if (!upRes.ok || !upData.success) {
-          throw new Error(upData.error || "Upload failed");
+        const upData = await safeParseResponseJson(upRes);
+        if (!upRes.ok || !upData?.success) {
+          throw new Error(await extractApiErrorMessage(upRes, "Upload failed.", upData));
         }
         fileName = upData.fileName;
         fileSize = upData.fileSize;
@@ -169,9 +174,9 @@ export function WorkSamplesModal({
           textContent: sampleMode === "text" ? sampleTextContent : undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to create work sample");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to create work sample.", data));
       }
 
       await loadWorkSamples();
@@ -180,7 +185,7 @@ export function WorkSamplesModal({
       setSampleTextContent("");
       setIsAddingSample(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to save work sample");
+      setErrorMsg(getFriendlyErrorMessage(err, "Failed to save work sample."));
     } finally {
       setIsSavingSample(false);
     }
@@ -195,10 +200,10 @@ export function WorkSamplesModal({
         setCategories(prev => prev.filter(c => c.id !== categoryId));
         if (selectedCategoryId === categoryId) setSelectedCategoryId("all");
       } else {
-        setErrorMsg("Failed to delete category");
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to delete category."));
       }
-    } catch {
-      setErrorMsg("Network error deleting category");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to delete category."));
     } finally {
       setDeletingCategoryId(null);
     }
@@ -217,10 +222,10 @@ export function WorkSamplesModal({
           }))
         );
       } else {
-        setErrorMsg("Failed to delete sample");
+        setErrorMsg(await extractApiErrorMessage(res, "Failed to delete sample."));
       }
-    } catch {
-      setErrorMsg("Network error deleting sample");
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err, "Unable to delete sample."));
     } finally {
       setDeletingSampleId(null);
     }
@@ -248,9 +253,9 @@ export function WorkSamplesModal({
       const formData = new FormData();
       formData.append("file", quickFile);
       const res = await fetch("/api/upload", { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Upload failed");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        throw new Error(await extractApiErrorMessage(res, "Upload failed.", data));
       }
       onSendAttachment(
         {
@@ -263,7 +268,7 @@ export function WorkSamplesModal({
       );
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to send file");
+      setErrorMsg(getFriendlyErrorMessage(err, "Failed to send file."));
     } finally {
       setQuickSending(false);
     }

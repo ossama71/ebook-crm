@@ -80,6 +80,7 @@ export interface StaffUser {
   id: string;
   tenantId: string;
   realFullName: string;
+  username?: string | null;
   loginEmail: string;
   password?: string;
   role: UserRole | "unassigned";

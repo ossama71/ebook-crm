@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 
 const PIXEL_GIF = Buffer.from(
   "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
@@ -11,12 +12,14 @@ export async function GET(request: NextRequest) {
 
   if (mid) {
     try {
-      await prisma.emailMessage.update({
-        where: { id: mid },
-        data: {
-          status: "opened",
-          openCount: { increment: 1 },
-        },
+      await withResolvedTenant(request, async () => {
+        await prisma.emailMessage.update({
+          where: { id: mid },
+          data: {
+            status: "opened",
+            openCount: { increment: 1 },
+          },
+        });
       });
     } catch {
       // Never break pixel response

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { Portal } from "@/components/common/Portal";
 import TipTapEmailEditor from "@/components/emails/TipTapEmailEditor";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { NegotiationLead, OutreachCampaignItem } from "@/types/radar";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -141,9 +142,9 @@ export function EmailRunnerModal({
         campaignName: campaign.name,
       }),
     });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      throw new Error(data.error || "Failed generating AI email");
+    const data = await safeParseResponseJson(res);
+    if (!res.ok || !data?.success) {
+      throw new Error(await extractApiErrorMessage(res, "Failed generating AI email.", data));
     }
     return {
       leadId: lead.id,
@@ -185,7 +186,7 @@ export function EmailRunnerModal({
             bodyHtml: `<p>Hi ${l.authorName.split(" ")[0] || "there"},</p><p>${aiBrief.trim() || "Wanted to follow up on your book project."}</p>`,
             points: [],
             signalsCount: 0,
-            error: err instanceof Error ? err.message : "Fallback draft used",
+            error: getFriendlyErrorMessage(err, "Fallback draft used"),
           };
         }
         setAiDraftsByLeadId({ ...nextMap });
@@ -204,7 +205,7 @@ export function EmailRunnerModal({
         [lead.id]: { ...fresh, excluded: prev[lead.id]?.excluded },
       }));
     } catch (err) {
-      setTestNotice(err instanceof Error ? err.message : "Failed regenerating draft");
+      setTestNotice(getFriendlyErrorMessage(err, "Failed regenerating AI draft."));
     } finally {
       setRegeneratingLeadId(null);
     }
@@ -250,8 +251,8 @@ export function EmailRunnerModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setFeed(
           (data.results || []).map((r: any) => {
             const matched = leads.find((l) => l.id === r.leadId);
@@ -264,8 +265,10 @@ export function EmailRunnerModal({
         );
         await onExecuted();
       } else {
-        setTestNotice(data.error || "Dispatch failed");
+        setTestNotice(await extractApiErrorMessage(res, "Campaign email dispatch failed.", data));
       }
+    } catch (err) {
+      setTestNotice(getFriendlyErrorMessage(err, "Unable to dispatch campaign emails."));
     } finally {
       setIsSending(false);
     }
@@ -289,12 +292,14 @@ export function EmailRunnerModal({
             : {}),
         }),
       });
-      const data = await res.json();
+      const data = await safeParseResponseJson(res);
       setTestNotice(
-        res.ok && data.success
+        res.ok && data?.success
           ? `Test email dispatched to ${testEmailAddr.trim()} (${data.mode})`
-          : data.error || "Failed sending test"
+          : await extractApiErrorMessage(res, "Failed sending test email.", data)
       );
+    } catch (err) {
+      setTestNotice(getFriendlyErrorMessage(err, "Unable to send test email right now."));
     } finally {
       setIsSendingTest(false);
     }

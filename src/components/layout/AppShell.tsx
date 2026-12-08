@@ -47,7 +47,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener("click", handleDocumentClick, { capture: true });
   }, [navigateToTab]);
 
-  const isAuthPage = pathname === "/login" || pathname === "/signup";
+  const isAuthOrLandingPage =
+    pathname === "/" ||
+    pathname === "/login" ||
+    pathname === "/signup" ||
+    pathname.startsWith("/control-panel-apq684") ||
+    pathname.startsWith("/pay/");
   const isPublicStandalonePage =
     pathname === "/chat-demo" ||
     pathname.startsWith("/chat-demo/") ||
@@ -55,7 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     pathname.startsWith("/embed/") ||
     pathname.startsWith("/public/");
 
-  if (isAuthPage) {
+  if (isAuthOrLandingPage) {
     return (
       <div className="h-screen w-screen overflow-y-auto bg-slate-950 flex flex-col">
         {children}

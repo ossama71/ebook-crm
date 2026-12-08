@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readFile } from "fs/promises";
 import path from "path";
+import { readUploadedObject } from "@/lib/objectStorage";
+import { getSessionUser } from "@/lib/auth";
 
 const MIME_TYPES: Record<string, string> = {
   pdf: "application/pdf",
@@ -34,17 +35,24 @@ export async function GET(
       return NextResponse.json({ success: false, error: "Invalid filename" }, { status: 400 });
     }
 
-    const filePath = path.join(process.cwd(), "public", "uploads", safeName);
-    const data = await readFile(filePath);
+    const url = new URL(request.url);
+    const tenantQuery = url.searchParams.get("tenant");
+    const sessionUser = await getSessionUser().catch(() => null);
+    const effectiveTenantId = tenantQuery || sessionUser?.tenantId || null;
+
+    const data = await readUploadedObject({
+      tenantId: effectiveTenantId,
+      fileName: safeName,
+    });
+
     const ext = path.extname(safeName).replace(".", "").toLowerCase();
     const contentType = MIME_TYPES[ext] || "application/octet-stream";
 
-    const url = new URL(request.url);
     const forceDownload = url.searchParams.get("download") === "1";
     const downloadName = url.searchParams.get("name")?.trim() || safeName.replace(/^\d+-/, "");
     const safeDispositionName = downloadName.replace(/["\r\n]/g, "_");
 
-    return new NextResponse(data, {
+    return new NextResponse(new Uint8Array(data), {
       status: 200,
       headers: {
         "Content-Type": contentType,

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { generateAiText } from "@/lib/ai";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(request: NextRequest) {
   try {
@@ -29,9 +30,6 @@ export async function POST(request: NextRequest) {
       ...result,
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "AI generation failed" },
-      { status: 400 }
-    );
+    return apiErrorResponse(error, "API ai/assist/route.ts", "AI generation failed", 400);
   }
 }

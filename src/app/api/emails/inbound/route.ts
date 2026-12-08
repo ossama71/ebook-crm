@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
+import { apiErrorResponse } from "@/lib/apiError";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 
 function extractPureEmail(raw: string): string {
   const m = raw.match(/<([^>]+)>/);
@@ -10,6 +12,7 @@ function extractPureEmail(raw: string): string {
 
 export async function POST(request: NextRequest) {
   try {
+    return await withResolvedTenant(request, async () => {
     const settings = await prisma.emailSettings.findUnique({
       where: { id: "global-email-settings" },
     });
@@ -195,10 +198,8 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({ success: true, threadId: thread.id, messageId: message.id });
+    });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Inbound webhook processing error" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/inbound/route.ts", "Inbound webhook processing error");
   }
 }

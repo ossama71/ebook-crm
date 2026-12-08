@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveStructuredAttribution } from "@/lib/interactionLogger";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(request: NextRequest) {
   try {
@@ -127,9 +128,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, count: leads.length });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to reassign leads" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/assign/route.ts", "Failed to reassign leads");
   }
 }

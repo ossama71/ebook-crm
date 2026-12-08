@@ -2,25 +2,28 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
+import { apiErrorResponse } from "@/lib/apiError";
 
-let cachedSettings: { data: any; expiry: number } | null = null;
-async function getCachedChatSettings() {
+const cachedSettingsByTenant = new Map<string, { data: any; expiry: number }>();
+async function getCachedChatSettings(tenantId: string) {
   const now = Date.now();
-  if (cachedSettings && cachedSettings.expiry > now) {
-    return cachedSettings.data;
+  const cached = cachedSettingsByTenant.get(tenantId);
+  if (cached && cached.expiry > now) {
+    return cached.data;
   }
   const settings = await prisma.chatSettings.findUnique({
     where: { id: "global-chat-settings" },
   });
-  cachedSettings = { data: settings, expiry: now + 10000 };
+  cachedSettingsByTenant.set(tenantId, { data: settings, expiry: now + 10000 });
   return settings;
 }
 
-let cachedBrandColorMap: { data: Map<string, string>; expiry: number } | null = null;
-async function getCachedBrandColorMap() {
+const cachedBrandColorMapByTenant = new Map<string, { data: Map<string, string>; expiry: number }>();
+async function getCachedBrandColorMap(tenantId: string) {
   const now = Date.now();
-  if (cachedBrandColorMap && cachedBrandColorMap.expiry > now) {
-    return cachedBrandColorMap.data;
+  const cached = cachedBrandColorMapByTenant.get(tenantId);
+  if (cached && cached.expiry > now) {
+    return cached.data;
   }
   const allBrands = await prisma.brand.findMany({
     include: { chatConfig: true },
@@ -31,7 +34,7 @@ async function getCachedBrandColorMap() {
     map.set(b.id, color);
     map.set(b.name.toLowerCase().trim(), color);
   }
-  cachedBrandColorMap = { data: map, expiry: now + 20000 };
+  cachedBrandColorMapByTenant.set(tenantId, { data: map, expiry: now + 20000 });
   return map;
 }
 
@@ -41,14 +44,15 @@ export async function GET(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    const tenantId = sessionUser.tenantId || "omni-tenant-01";
 
     const { searchParams } = new URL(request.url);
     const statusParam = searchParams.get("status");
     const assignedParam = searchParams.get("assigned");
     const brandIdParam = searchParams.get("brandId");
 
-    // Check global chat settings (cached for 10s to minimize database pressure)
-    const chatSettings = await getCachedChatSettings();
+    // Check global chat settings (cached for 10s per tenant to minimize database pressure)
+    const chatSettings = await getCachedChatSettings(tenantId);
 
     // Brand scoping: Owner sees all brands; Team Lead & Sales Rep are always restricted to their assigned brands
     let allowedBrandIds: string[] | undefined = undefined;
@@ -150,7 +154,7 @@ export async function GET(request: NextRequest) {
       orderBy: { lastActive: "desc" },
     });
 
-    const brandColorMap = await getCachedBrandColorMap();
+    const brandColorMap = await getCachedBrandColorMap(tenantId);
 
     // Query leads ONLY for the active visitors, avoiding full database scans on 1.5s intervals
     const leadIds = visitors.map(v => v.leadId).filter(Boolean) as string[];
@@ -516,10 +520,7 @@ export async function GET(request: NextRequest) {
     });
   } catch (error) {
     console.error("[GET /api/radar/visitors] Error:", error);
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load visitors" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/route.ts", "Failed to load visitors");
   }
 }
 
@@ -632,9 +633,6 @@ export async function POST(request: NextRequest) {
       message: "Inbound visitor created successfully",
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create visitor" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/route.ts", "Failed to create visitor");
   }
 }

@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser } from "@/types/auth";
+import { getFriendlyErrorMessage } from "@/lib/clientError";
 import {
   X,
   User,
@@ -85,7 +86,7 @@ export function SellerPersonaModal({ user, isOpen, onClose }: SellerPersonaModal
       toast.success("Persona identity & virtual DID updated successfully.");
       onClose();
     } catch (err: any) {
-      toast.error(err?.message || "Failed to update persona settings.");
+      toast.error(getFriendlyErrorMessage(err, "Failed to update persona settings."));
     } finally {
       setIsSaving(false);
     }

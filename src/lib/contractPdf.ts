@@ -1,11 +1,22 @@
-import { readFile, writeFile, mkdir } from "fs/promises";
 import path from "path";
 import { PDFDocument, StandardFonts, rgb, PDFFont } from "pdf-lib";
 import type { ContractPlaceholderField } from "@/types/contracts";
+import { readUploadedObject, saveUploadedObject } from "./objectStorage";
 
 export function resolveUploadedPdfDiskPath(fileUrl: string): string {
   const safeName = path.basename(fileUrl.split("?")[0]);
   return path.join(process.cwd(), "public", "uploads", safeName);
+}
+
+function extractTenantFromUrl(fileUrl: string): string | null {
+  try {
+    const qIdx = fileUrl.indexOf("?");
+    if (qIdx < 0) return null;
+    const params = new URLSearchParams(fileUrl.slice(qIdx + 1));
+    return params.get("tenant");
+  } catch {
+    return null;
+  }
 }
 
 function parseHexColor(hex?: string): { r: number; g: number; b: number } {
@@ -52,8 +63,11 @@ export async function inspectUploadedPdf(fileUrl: string): Promise<{
   pageCount: number;
   formFieldNames: string[];
 }> {
-  const diskPath = resolveUploadedPdfDiskPath(fileUrl);
-  const bytes = await readFile(diskPath);
+  const safeName = path.basename(fileUrl.split("?")[0]);
+  const bytes = await readUploadedObject({
+    tenantId: extractTenantFromUrl(fileUrl),
+    fileName: safeName,
+  });
   const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
   const pageCount = pdfDoc.getPageCount();
   let formFieldNames: string[] = [];
@@ -83,8 +97,11 @@ export async function generateFilledContractPdf(params: {
   fileSize: string;
   bytes: Uint8Array;
 }> {
-  const diskPath = resolveUploadedPdfDiskPath(params.templateFileUrl);
-  const sourceBytes = await readFile(diskPath);
+  const safeTplName = path.basename(params.templateFileUrl.split("?")[0]);
+  const sourceBytes = await readUploadedObject({
+    tenantId: extractTenantFromUrl(params.templateFileUrl),
+    fileName: safeTplName,
+  });
   const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
   const regularFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -302,14 +319,16 @@ export async function generateFilledContractPdf(params: {
   }
 
   const outBytes = await pdfDoc.save();
-  const uploadsDir = path.join(process.cwd(), "public", "uploads");
-  await mkdir(uploadsDir, { recursive: true });
-
   const safeTitle = params.contractTitle.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 40) || "Contract";
   const safeClient = (params.recipientName || "Client").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 30);
   const fileName = `${safeTitle}-${safeClient}.pdf`;
   const uniqueFileName = `${Date.now()}-${fileName}`;
-  await writeFile(path.join(uploadsDir, uniqueFileName), outBytes);
+
+  const stored = await saveUploadedObject({
+    fileName: uniqueFileName,
+    buffer: Buffer.from(outBytes),
+    contentType: "application/pdf",
+  });
 
   const byteLen = outBytes.byteLength;
   const fileSize =
@@ -320,7 +339,7 @@ export async function generateFilledContractPdf(params: {
       : `${(byteLen / (1024 * 1024)).toFixed(1)} MB`;
 
   return {
-    fileUrl: `/api/uploads/${uniqueFileName}`,
+    fileUrl: stored.url,
     fileName,
     fileSize,
     bytes: outBytes,

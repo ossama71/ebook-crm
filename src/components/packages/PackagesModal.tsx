@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Portal } from "@/components/common/Portal";
 import { useAuth } from "@/context/AuthContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   formatPackageChatMessage,
   formatPackageEmailHtml,
@@ -134,10 +135,16 @@ export function PackagesModal({
     setIsLoading(true);
     try {
       const res = await fetch("/api/packages", { cache: "no-store" });
-      const data = await res.json();
-      if (res.ok && data.success && Array.isArray(data.packages)) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNotice("err", await extractApiErrorMessage(res, "Failed to load packages library.", data));
+        return;
+      }
+      if (Array.isArray(data.packages)) {
         setPackages(data.packages);
       }
+    } catch (err) {
+      showNotice("err", getFriendlyErrorMessage(err, "Unable to load packages library."));
     } finally {
       setIsLoading(false);
     }
@@ -240,16 +247,16 @@ export function PackagesModal({
           notes: notes.trim() || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        showNotice("err", data.error || "Failed to save package");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNotice("err", await extractApiErrorMessage(res, "Failed to save package.", data));
         return;
       }
       setPackages((prev) => [data.package, ...prev]);
       setSelectedPackageId(data.package.id);
       showNotice("ok", `Saved "${data.package.name}" to Packages library`);
-    } catch {
-      showNotice("err", "Network error saving package");
+    } catch (err) {
+      showNotice("err", getFriendlyErrorMessage(err, "Unable to save package."));
     } finally {
       setIsSavingLib(false);
     }
@@ -274,17 +281,17 @@ export function PackagesModal({
           notes: notes.trim() || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        showNotice("err", data.error || "Failed to update package");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNotice("err", await extractApiErrorMessage(res, "Failed to update package.", data));
         return;
       }
       setPackages((prev) =>
         prev.map((p) => (p.id === selectedPackageId ? data.package : p))
       );
       showNotice("ok", `Updated "${data.package.name}" in library`);
-    } catch {
-      showNotice("err", "Network error updating package");
+    } catch (err) {
+      showNotice("err", getFriendlyErrorMessage(err, "Unable to update package."));
     } finally {
       setIsSavingLib(false);
     }
@@ -303,10 +310,10 @@ export function PackagesModal({
         }
         showNotice("ok", "Package deleted from library");
       } else {
-        showNotice("err", "Failed to delete package");
+        showNotice("err", await extractApiErrorMessage(res, "Failed to delete package."));
       }
-    } catch {
-      showNotice("err", "Network error deleting package");
+    } catch (err) {
+      showNotice("err", getFriendlyErrorMessage(err, "Unable to delete package."));
     } finally {
       setDeletingPackageId(null);
     }

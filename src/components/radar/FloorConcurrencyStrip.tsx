@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { useTabNavigation } from "@/context/TabNavigationContext";
+import { useToast } from "@/context/ToastContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage } from "@/lib/clientError";
 import { RepFloorStatus, RepAvailabilityState } from "@/types/radar";
 import {
   Users,
@@ -51,6 +53,7 @@ export function FloorConcurrencyStrip({
 
   // Reset to collapsed (hidden) whenever the user switches back to the Chats & Radar tab
   const tabNav = useTabNavigation();
+  const toast = useToast();
   const prevTabRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -113,10 +116,11 @@ export function FloorConcurrencyStrip({
         body: JSON.stringify({ availability: newAvail }),
       });
       if (!res.ok) {
-        console.error("Failed to update status on server");
+        toast.error(await extractApiErrorMessage(res, "Failed to update your floor status."));
       }
     } catch (e) {
       console.error("Failed to update status:", e);
+      toast.error(getFriendlyErrorMessage(e, "Failed to update your floor status."));
     } finally {
       setIsUpdatingStatus(false);
     }

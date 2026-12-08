@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function PATCH(
   request: NextRequest,
@@ -37,10 +38,7 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, category: updated });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update category" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/categories/[id]/route.ts", "Failed to update category");
   }
 }
 
@@ -74,9 +72,6 @@ export async function DELETE(
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete category" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API campaigns/categories/[id]/route.ts", "Failed to delete category");
   }
 }

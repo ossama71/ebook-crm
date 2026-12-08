@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(request: NextRequest) {
   try {
@@ -137,9 +138,6 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error("Batch claim leads error:", error);
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to claim leads" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API leads/claim/route.ts", "Failed to claim leads");
   }
 }

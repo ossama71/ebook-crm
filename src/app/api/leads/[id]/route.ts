@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
+import { apiErrorResponse } from "@/lib/apiError";
 import {
   recordLeadInteraction,
   recordLeadLifecycleEvent,
@@ -383,10 +384,7 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, lead: updatedLead });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to update lead" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API leads/[id]/route.ts", "Failed to update lead");
   }
 }
 
@@ -435,9 +433,6 @@ export async function DELETE(
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to delete lead" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API leads/[id]/route.ts", "Failed to delete lead");
   }
 }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { syncSystemNotifications } from "@/lib/notifications";
+import { apiErrorResponse } from "@/lib/apiError";
 
 function buildVisibilityWhere(sessionUser: { id: string; role: string }) {
   const role = sessionUser.role;
@@ -100,13 +101,7 @@ export async function GET(request: NextRequest) {
       todayFollowupsCount: todayFollowupLeads.length,
     });
   } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : "Failed to load notifications",
-      },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API notifications/route.ts", "Failed to load notifications");
   }
 }
 
@@ -160,12 +155,6 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : "Failed to update notification",
-      },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API notifications/route.ts", "Failed to update notification");
   }
 }

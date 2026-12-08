@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from "react";
 import { Portal } from "@/components/common/Portal";
+import { extractApiErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { NegotiationLead, OutreachCampaignItem } from "@/types/radar";
 import { StaffUser } from "@/types/auth";
 import { useAuth } from "@/context/AuthContext";
@@ -200,9 +201,9 @@ export function PowerDialerModal({
           approachingBrandName: data.selectedBrandName,
         }),
       });
-      const json = await res.json();
-      ok = Boolean(res.ok && json.success);
-      if (!ok) throw new Error(json.error || "Failed saving call outcome");
+      const json = await safeParseResponseJson(res);
+      ok = Boolean(res.ok && json?.success);
+      if (!ok) throw new Error(await extractApiErrorMessage(res, "Failed saving call outcome.", json));
     } else {
       const res = await fetch(`/api/leads/${currentLead.id}/interactions`, {
         method: "POST",
@@ -230,9 +231,9 @@ export function PowerDialerModal({
           callbackTimeOptional: data.callbackTimeOptional,
         }),
       });
-      const json = await res.json();
-      ok = Boolean(res.ok && json.success);
-      if (!ok) throw new Error(json.error || "Failed saving call interaction");
+      const json = await safeParseResponseJson(res);
+      ok = Boolean(res.ok && json?.success);
+      if (!ok) throw new Error(await extractApiErrorMessage(res, "Failed saving call interaction.", json));
       if (/do not call|\bdnc\b/i.test(finalOutcome)) {
         await fetch(`/api/leads/${currentLead.id}`, {
           method: "PATCH",

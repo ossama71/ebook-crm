@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(
   request: NextRequest,
@@ -96,9 +97,6 @@ export async function POST(
       leadLinked: Boolean(matchingLead),
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to save follow-up" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/[id]/followup/route.ts", "Failed to save follow-up");
   }
 }

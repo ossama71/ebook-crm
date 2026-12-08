@@ -2,6 +2,8 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
+import { ErrorBanner } from "@/components/common/ErrorBanner";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { SendPaymentLinkModal } from "@/components/payments/SendPaymentLinkModal";
 import { PackagesModal, type PackagePaymentHandoff } from "@/components/packages/PackagesModal";
 import {
@@ -61,6 +63,7 @@ export default function PaymentsPage() {
   const [isPackagesModalOpen, setIsPackagesModalOpen] = useState(false);
   const [paymentPackageHandoff, setPaymentPackageHandoff] = useState<PackagePaymentHandoff | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
@@ -72,12 +75,19 @@ export default function PaymentsPage() {
   const fetchPaymentLinks = async (manual = false) => {
     if (manual) setIsRefreshing(true);
     else setIsLoading(true);
+    setFetchError(null);
     try {
       const res = await fetch("/api/payments", { cache: "no-store" });
-      const data = await res.json();
-      if (res.ok && data.success && Array.isArray(data.paymentLinks)) {
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        setFetchError(await extractApiErrorMessage(res, "Failed to load payment links.", data));
+        return;
+      }
+      if (Array.isArray(data.paymentLinks)) {
         setLinks(data.paymentLinks);
       }
+    } catch (err) {
+      setFetchError(getFriendlyErrorMessage(err, "Unable to reach the payments service."));
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -145,15 +155,15 @@ export default function PaymentsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: nextStatus }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setLinks((prev) => prev.map((l) => (l.id === id ? data.paymentLink : l)));
         showNotice(`Updated status to ${nextStatus.toUpperCase()}`);
       } else {
-        showNotice(data.error || "Failed to update payment status");
+        setFetchError(await extractApiErrorMessage(res, "Failed to update payment status.", data));
       }
-    } catch {
-      showNotice("Failed to update payment status");
+    } catch (err) {
+      setFetchError(getFriendlyErrorMessage(err, "Failed to update payment status."));
     } finally {
       setUpdatingStatusId(null);
     }
@@ -168,10 +178,10 @@ export default function PaymentsPage() {
         setLinks((prev) => prev.filter((l) => l.id !== id));
         showNotice("Payment link removed");
       } else {
-        showNotice("Failed to remove payment link");
+        setFetchError(await extractApiErrorMessage(res, "Failed to remove payment link."));
       }
-    } catch {
-      showNotice("Failed to remove payment link");
+    } catch (err) {
+      setFetchError(getFriendlyErrorMessage(err, "Failed to remove payment link."));
     } finally {
       setDeletingPaymentId(null);
     }
@@ -237,6 +247,14 @@ export default function PaymentsPage() {
           </button>
         </div>
       </div>
+
+      {fetchError && (
+        <ErrorBanner
+          message={fetchError}
+          onRetry={() => fetchPaymentLinks(true)}
+          onDismiss={() => setFetchError(null)}
+        />
+      )}
 
       {notice && (
         <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">

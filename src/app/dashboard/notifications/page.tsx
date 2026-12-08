@@ -6,6 +6,7 @@ import { useRealtime } from "@/context/RealtimeContext";
 import { useRadarNotifications } from "@/context/RadarNotificationContext";
 import { useTabNavigation } from "@/context/TabNavigationContext";
 import { useToast } from "@/context/ToastContext";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { Portal } from "@/components/common/Portal";
 import {
   Bell,
@@ -230,12 +231,14 @@ export default function NotificationsPage() {
       const res = await fetch(`/api/notifications${forceSync ? "?sync=1" : ""}`, {
         cache: "no-store",
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setNotifications(Array.isArray(data.notifications) ? data.notifications : []);
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        toast.error(await extractApiErrorMessage(res, "Failed to load notifications.", data));
+        return;
       }
-    } catch {
-      toast.error("Failed to load notifications");
+      setNotifications(Array.isArray(data.notifications) ? data.notifications : []);
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to load notifications."));
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -280,10 +283,10 @@ export default function NotificationsPage() {
         }
         await refreshAppNotifications();
       } else {
-        toast.error("Could not update notification");
+        toast.error(await extractApiErrorMessage(res, "Could not update notification."));
       }
-    } catch {
-      toast.error("Could not update notification");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Could not update notification."));
     } finally {
       setBusyNotifActionKey(null);
     }
@@ -313,9 +316,9 @@ export default function NotificationsPage() {
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to update follow-up status");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to update follow-up status.", data));
       }
 
       await handleAction("resolve", followupNotif.id);
@@ -325,7 +328,7 @@ export default function NotificationsPage() {
       await fetchNotifications(true);
       await refreshAppNotifications();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save status");
+      toast.error(getFriendlyErrorMessage(err, "Failed to save follow-up status."));
     } finally {
       setIsSubmittingOutcome(false);
     }

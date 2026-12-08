@@ -4,6 +4,7 @@ import { getSessionUser } from "@/lib/auth";
 import { resolveRelatedVisitorIds } from "@/lib/chatSummarizer";
 import { formatClientLocalTime } from "@/utils/timezoneWindow";
 import { formatRepWithRealName } from "@/utils/repDisplay";
+import { apiErrorResponse } from "@/lib/apiError";
 
 /**
  * Read-only endpoint returning the unified chronological timeline of
@@ -119,12 +120,6 @@ export async function GET(
       summaries: formatted,
     });
   } catch (error) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : "Failed to load chat summaries",
-      },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API radar/visitors/[id]/summary/route.ts", "Failed to load chat summaries");
   }
 }

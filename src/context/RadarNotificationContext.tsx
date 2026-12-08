@@ -12,6 +12,7 @@ import {
   requestDesktopNotificationPermission,
 } from "@/utils/audioAlerts";
 import { getVisitorDisplayName } from "@/utils/visitorUtils";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 
 interface RadarNotificationContextType {
   // Notification counts for UI badges
@@ -100,13 +101,13 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
     isFetchingRef.current = true;
     try {
       const res = await fetch("/api/radar/visitors");
+      const data = await safeParseResponseJson(res);
       if (!res.ok) {
-        setVisitorsError(`Radar sync paused (HTTP status ${res.status}).`);
+        setVisitorsError(await extractApiErrorMessage(res, "Unable to sync live visitors right now.", data));
         return;
       }
 
-      const data = await res.json();
-      if (data.success && Array.isArray(data.visitors)) {
+      if (data?.success && Array.isArray(data.visitors)) {
         setVisitorsError(null);
         const fetchedVisitors: LiveVisitor[] = data.visitors;
         setVisitors(fetchedVisitors);
@@ -254,7 +255,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
 
             if (typeof document !== "undefined" && document.hidden) {
               const name = getVisitorDisplayName(chimeVisitor);
-              showDesktopNotification("🟢 Visitor Online | OmniPublish Radar", {
+              showDesktopNotification("🟢 Visitor Online | PublishFlow Radar", {
                 body: `${name} (${chimeVisitor.brandName || "Website"}) arrived on the website!`,
               });
             }
@@ -336,6 +337,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
       }
     } catch (err: any) {
       console.error("Radar global background polling error:", err);
+      setVisitorsError(getFriendlyErrorMessage(err, "Live radar sync interrupted. Retrying automatically..."));
     } finally {
       isFetchingRef.current = false;
       setIsLoadingVisitors(false);
@@ -488,8 +490,8 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
     try {
       const res = await fetch("/api/notifications", { cache: "no-store" });
       if (!res.ok) return;
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeParseResponseJson(res);
+      if (data?.success) {
         if (typeof data.unreadCount === "number") {
           setUnreadAppNotificationsCount(data.unreadCount);
         }
@@ -562,14 +564,15 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
     return (isLeadRecordedToMe || isJoinedByMe) && v.status !== "closed";
   }).length;
 
-  // Update document title with notification count
+  // Update document title with notification count (only on dashboard routes)
   useEffect(() => {
-    if (typeof document === "undefined") return;
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    if (!window.location.pathname.startsWith("/dashboard")) return;
 
     if (totalNotificationCount > 0) {
-      document.title = `(${totalNotificationCount}) New Activity | OmniPublish CRM`;
+      document.title = `(${totalNotificationCount}) New Activity | PublishFlow`;
     } else {
-      document.title = "OmniPublish BPO Cockpit | Multi-Brand Sales Floor";
+      document.title = "PublishFlow — Sales Cockpit";
     }
   }, [totalNotificationCount]);
 

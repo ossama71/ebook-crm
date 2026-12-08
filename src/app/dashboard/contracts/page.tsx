@@ -5,6 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import { PdfPlaceholderMapper } from "@/components/contracts/PdfPlaceholderMapper";
 import { SignaturePadInput } from "@/components/contracts/SignaturePadInput";
 import { SendContractModal } from "@/components/contracts/SendContractModal";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
   CONTRACT_PLACEHOLDER_CATALOG,
   type ContractBrandSetupItem,
@@ -136,23 +137,25 @@ export default function ContractsPage() {
     setIsLoading(true);
     try {
       const res = await fetch("/api/contracts", { cache: "no-store" });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        const tpls: ContractTemplateItem[] = data.templates || [];
-        setTemplates(tpls);
-        setBrandSetups(data.brandSetups || []);
-        setDispatches(data.dispatches || []);
-
-        const targetId = selectIdAfter !== undefined ? selectIdAfter : editingId;
-        if (targetId) {
-          const found = tpls.find((t) => t.id === targetId);
-          if (found) loadTemplateIntoEditor(found);
-        } else if (tpls.length > 0 && !editingId && !fileUrl) {
-          loadTemplateIntoEditor(tpls[0]);
-        }
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNoticeMsg("err", await extractApiErrorMessage(res, "Failed to load contracts workspace.", data));
+        return;
       }
-    } catch {
-      showNoticeMsg("err", "Failed to load contracts workspace");
+      const tpls: ContractTemplateItem[] = data.templates || [];
+      setTemplates(tpls);
+      setBrandSetups(data.brandSetups || []);
+      setDispatches(data.dispatches || []);
+
+      const targetId = selectIdAfter !== undefined ? selectIdAfter : editingId;
+      if (targetId) {
+        const found = tpls.find((t) => t.id === targetId);
+        if (found) loadTemplateIntoEditor(found);
+      } else if (tpls.length > 0 && !editingId && !fileUrl) {
+        loadTemplateIntoEditor(tpls[0]);
+      }
+    } catch (err) {
+      showNoticeMsg("err", getFriendlyErrorMessage(err, "Failed to load contracts workspace."));
     } finally {
       setIsLoading(false);
     }
@@ -209,9 +212,9 @@ export default function ContractsPage() {
       fd.append("file", file);
       fd.append("category", "Contract Template");
       const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        showNoticeMsg("err", data.error || "PDF upload failed");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNoticeMsg("err", await extractApiErrorMessage(res, "PDF upload failed.", data));
         return;
       }
       setFileUrl(data.url);
@@ -221,8 +224,8 @@ export default function ContractsPage() {
         setTitle(file.name.replace(/\.pdf$/i, "").replace(/[-_]+/g, " "));
       }
       showNoticeMsg("ok", `Uploaded ${data.fileName} (${data.fileSize})`);
-    } catch {
-      showNoticeMsg("err", "Network error uploading PDF");
+    } catch (err) {
+      showNoticeMsg("err", getFriendlyErrorMessage(err, "Unable to upload PDF right now."));
     } finally {
       setIsUploadingPdf(false);
       e.target.value = "";
@@ -366,9 +369,9 @@ export default function ContractsPage() {
           defaultTerms: defaultTerms.trim() || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        showNoticeMsg("err", data.error || "Failed to save contract");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNoticeMsg("err", await extractApiErrorMessage(res, "Failed to save contract.", data));
         return;
       }
       if (Array.isArray(data.formFieldNames) && data.formFieldNames.length > 0) {
@@ -376,8 +379,8 @@ export default function ContractsPage() {
       }
       showNoticeMsg("ok", editingId ? "Contract updated!" : "Contract created!");
       await fetchContractsData(data.template.id);
-    } catch {
-      showNoticeMsg("err", "Network error saving contract");
+    } catch (err) {
+      showNoticeMsg("err", getFriendlyErrorMessage(err, "Network error saving contract."));
     } finally {
       setIsSavingContract(false);
     }
@@ -388,18 +391,18 @@ export default function ContractsPage() {
     setDeletingContractId(id);
     try {
       const res = await fetch(`/api/contracts/${id}`, { method: "DELETE" });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         showNoticeMsg("ok", "Contract deleted");
         if (editingId === id) {
           handleStartNewContract();
         }
         await fetchContractsData(editingId === id ? null : editingId);
       } else {
-        showNoticeMsg("err", data.error || "Failed to delete contract");
+        showNoticeMsg("err", await extractApiErrorMessage(res, "Failed to delete contract.", data));
       }
-    } catch {
-      showNoticeMsg("err", "Network error deleting contract");
+    } catch (err) {
+      showNoticeMsg("err", getFriendlyErrorMessage(err, "Network error deleting contract."));
     } finally {
       setDeletingContractId(null);
     }
@@ -431,15 +434,15 @@ export default function ContractsPage() {
           saveAsBrandDefault: Boolean(applyDefaultByBrand[setup.brandId]),
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        showNoticeMsg("err", data.error || "Failed to save brand setup");
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        showNoticeMsg("err", await extractApiErrorMessage(res, "Failed to save brand setup.", data));
         return;
       }
       showNoticeMsg("ok", `Saved signature & pseudonym for ${setup.brandName}`);
       await fetchContractsData(editingId);
-    } catch {
-      showNoticeMsg("err", "Network error saving brand setup");
+    } catch (err) {
+      showNoticeMsg("err", getFriendlyErrorMessage(err, "Network error saving brand setup."));
     } finally {
       setSavingBrandId(null);
     }

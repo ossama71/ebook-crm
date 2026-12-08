@@ -23,6 +23,7 @@ import { NegotiationTimelineModal } from "@/components/radar/NegotiationTimeline
 import { LeadTranscriptModal } from "@/components/radar/LeadTranscriptModal";
 import { AddLeadModal } from "@/components/radar/AddLeadModal";
 import { Portal } from "@/components/common/Portal";
+import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { SendContractModal, buildLeadContextFromLead } from "@/components/contracts/SendContractModal";
 import { SendPaymentLinkModal, buildPaymentContextFromLead } from "@/components/payments/SendPaymentLinkModal";
 import { PackagesModal, type PackagePaymentHandoff } from "@/components/packages/PackagesModal";
@@ -267,12 +268,14 @@ export default function EmailsPage() {
     try {
       const res = await fetch("/api/leads");
       if (!res.ok) return;
-      const data = await res.json();
-      if (data.success && Array.isArray(data.leads)) {
+      const data = await safeParseResponseJson(res);
+      if (data?.success && Array.isArray(data.leads)) {
         const mapped = data.leads.map(mapDbLeadToNegotiationLead);
         saveStoredNegotiationLeads(mapped);
         setLeads(mapped);
       }
+    } catch (err) {
+      console.error("Failed loading CRM leads in Emails workspace:", err);
     } finally {
       setIsLoadingLeads(false);
     }
@@ -292,9 +295,11 @@ export default function EmailsPage() {
         if (searchQuery.trim()) params.set("q", searchQuery.trim());
 
         const res = await fetch(`/api/emails/threads?${params.toString()}`);
-        if (!res.ok) throw new Error("Failed to load threads");
-        const data = await res.json();
-        if (data.success) {
+        const data = await safeParseResponseJson(res);
+        if (!res.ok) {
+          throw new Error(await extractApiErrorMessage(res, "Failed to load email threads.", data));
+        }
+        if (data?.success) {
           let fetched: EmailThread[] = data.threads || [];
           if (sortOrder === "oldest") {
             fetched = [...fetched].sort(
@@ -311,12 +316,15 @@ export default function EmailsPage() {
         }
       } catch (err) {
         console.error("Error fetching email threads:", err);
+        if (!isSilent) {
+          toast.error(getFriendlyErrorMessage(err, "Unable to load email threads. Please retry."));
+        }
       } finally {
         setIsLoadingThreads(false);
         setIsRefreshing(false);
       }
     },
-    [selectedFolder, selectedBrand, listFilter, searchQuery, sortOrder, activeThreadId]
+    [selectedFolder, selectedBrand, listFilter, searchQuery, sortOrder, activeThreadId, toast]
   );
 
   useEffect(() => {
@@ -599,28 +607,32 @@ export default function EmailsPage() {
 
   // CRM Lead Actions inside Emails workspace
   const handleScheduleFollowup = async (leadId: string, payload: ScheduleFollowupPayload) => {
-    const res = await fetch(`/api/leads/${leadId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        markExistingScheduledDone: payload.markExistingDone,
-        newNextStep: {
-          channel: payload.channel,
-          purpose: payload.purpose,
-          priority: payload.priority,
-          campaignTag: payload.campaignTag,
-          scheduledAt: payload.scheduledAt,
-          plannedAction: payload.plannedAction,
-          notes: payload.notes,
-          closerPersona: currentPersona,
-        },
-      }),
-    });
-    if (res.ok) {
-      toast.success("Follow-up scheduled");
-      await loadLeadsFromApi();
-    } else {
-      toast.error("Failed to schedule follow-up");
+    try {
+      const res = await fetch(`/api/leads/${leadId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          markExistingScheduledDone: payload.markExistingDone,
+          newNextStep: {
+            channel: payload.channel,
+            purpose: payload.purpose,
+            priority: payload.priority,
+            campaignTag: payload.campaignTag,
+            scheduledAt: payload.scheduledAt,
+            plannedAction: payload.plannedAction,
+            notes: payload.notes,
+            closerPersona: currentPersona,
+          },
+        }),
+      });
+      if (res.ok) {
+        toast.success("Follow-up scheduled");
+        await loadLeadsFromApi();
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to schedule follow-up."));
+      }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to schedule follow-up."));
     }
   };
 
@@ -662,11 +674,13 @@ export default function EmailsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ threadIds: ids, action: nextUnread ? "mark_unread" : "mark_read" }),
       });
-      if (!res.ok) throw new Error("Failed to update read status");
+      if (!res.ok) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to update read status."));
+      }
       toast.success(nextUnread ? "Marked unread" : "Marked read");
       await fetchThreads(true);
-    } catch {
-      toast.error("Failed to update read status");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to update read status."));
     } finally {
       setMutatingEmailAction(null);
     }
@@ -682,12 +696,14 @@ export default function EmailsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ threadIds: ids, action: "move_folder", folder }),
       });
-      if (!res.ok) throw new Error("Failed to move email");
+      if (!res.ok) {
+        throw new Error(await extractApiErrorMessage(res, `Failed to move email to ${folder}.`));
+      }
       setSelectedThreadIds([]);
       toast.success(`Moved ${ids.length} email(s) to ${folder}`);
       await fetchThreads();
-    } catch {
-      toast.error(`Failed to move email to ${folder}`);
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, `Failed to move email to ${folder}.`));
     } finally {
       setMutatingEmailAction(null);
     }
@@ -704,12 +720,14 @@ export default function EmailsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ threadIds: ids, action: isPermanent ? "permanent_delete" : "delete" }),
       });
-      if (!res.ok) throw new Error("Failed to delete");
+      if (!res.ok) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to delete email."));
+      }
       setSelectedThreadIds([]);
       toast.success(isPermanent ? "Permanently deleted" : "Moved to Trash");
       await fetchThreads();
-    } catch {
-      toast.error("Failed to delete email");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to delete email."));
     } finally {
       setMutatingEmailAction(null);
     }
@@ -722,11 +740,13 @@ export default function EmailsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ threadIds: threads.map((t) => t.id), action: "permanent_delete" }),
       });
-      if (!res.ok) throw new Error("Failed to empty trash");
+      if (!res.ok) {
+        throw new Error(await extractApiErrorMessage(res, "Failed to empty trash."));
+      }
       toast.success("Trash emptied");
       await fetchThreads();
-    } catch {
-      toast.error("Failed to empty trash");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to empty trash."));
     } finally {
       setShowEmptyTrashModal(false);
     }
@@ -786,15 +806,17 @@ export default function EmailsPage() {
           bodyHtml: composeBody,
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success && data.template) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data?.template) {
         setEmailTemplates((prev) => [...prev, data.template]);
         setNewTemplateTitle("");
         setShowSaveTemplateBox(false);
         toast.success(`Saved template "${data.template.title}"`);
       } else {
-        toast.error(data.error || "Failed to save template");
+        toast.error(await extractApiErrorMessage(res, "Failed to save template.", data));
       }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Failed to save template."));
     } finally {
       setIsSavingTemplate(false);
     }
@@ -841,8 +863,8 @@ export default function EmailsPage() {
           isDraft: false,
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setReplyText("<p></p>");
         setReplyAttachments([]);
         setReplyForwardTo("");
@@ -851,8 +873,10 @@ export default function EmailsPage() {
         toast.success(`Email sent to ${recipientTo}`);
         await Promise.all([fetchThreads(true), loadLeadsFromApi()]);
       } else {
-        toast.error(data.error || "Failed to send email via SMTP");
+        toast.error(await extractApiErrorMessage(res, "Failed to send email via SMTP.", data));
       }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to send email. Please check your connection and try again."));
     } finally {
       setIsSendingReply(false);
     }
@@ -869,8 +893,8 @@ export default function EmailsPage() {
           ...(action === "cancel" ? { action: "cancel" } : {}),
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         toast.success(
           action === "cancel"
             ? "Schedule cancelled — moved to Drafts"
@@ -880,8 +904,10 @@ export default function EmailsPage() {
         );
         await Promise.all([fetchThreads(), loadLeadsFromApi()]);
       } else {
-        toast.error(data.error || "Action failed");
+        toast.error(await extractApiErrorMessage(res, "Failed to process scheduled email.", data));
       }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to process scheduled email."));
     } finally {
       setIsRefreshing(false);
     }
@@ -927,8 +953,8 @@ export default function EmailsPage() {
               : undefined,
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success) {
         setIsComposeOpen(false);
         setComposeDraftThreadId(null);
         setComposeScheduleMode(false);
@@ -950,8 +976,10 @@ export default function EmailsPage() {
         );
         await Promise.all([fetchThreads(), loadLeadsFromApi()]);
       } else {
-        toast.error(data.error || "Failed to send email via SMTP");
+        toast.error(await extractApiErrorMessage(res, "Failed to send email via SMTP.", data));
       }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to send email right now."));
     } finally {
       setIsSendingCompose(false);
     }
@@ -2574,19 +2602,25 @@ export default function EmailsPage() {
           lead={editingLead}
           currentUser={currentUser}
           onSaveLead={async (savedLeadRecord) => {
-            const res = await fetch("/api/leads", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                ...savedLeadRecord,
-                id: editingLead.id,
-                visitorId: editingLead.visitorId,
-              }),
-            });
-            if (res.ok) {
-              toast.success("Lead updated");
-              setEditingLead(null);
-              await loadLeadsFromApi();
+            try {
+              const res = await fetch("/api/leads", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  ...savedLeadRecord,
+                  id: editingLead.id,
+                  visitorId: editingLead.visitorId,
+                }),
+              });
+              if (res.ok) {
+                toast.success("Lead updated");
+                setEditingLead(null);
+                await loadLeadsFromApi();
+              } else {
+                toast.error(await extractApiErrorMessage(res, "Failed to update lead."));
+              }
+            } catch (err) {
+              toast.error(getFriendlyErrorMessage(err, "Failed to update lead."));
             }
           }}
         />
@@ -2604,15 +2638,21 @@ export default function EmailsPage() {
             brandName: createLeadPrefill.brandName,
           } as any}
           onSaveLead={async (newLeadRecord) => {
-            const res = await fetch("/api/leads", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(newLeadRecord),
-            });
-            if (res.ok) {
-              toast.success("Lead created in CRM");
-              setCreateLeadPrefill(null);
-              await loadLeadsFromApi();
+            try {
+              const res = await fetch("/api/leads", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(newLeadRecord),
+              });
+              if (res.ok) {
+                toast.success("Lead created in CRM");
+                setCreateLeadPrefill(null);
+                await loadLeadsFromApi();
+              } else {
+                toast.error(await extractApiErrorMessage(res, "Failed to create lead."));
+              }
+            } catch (err) {
+              toast.error(getFriendlyErrorMessage(err, "Failed to create lead."));
             }
           }}
         />

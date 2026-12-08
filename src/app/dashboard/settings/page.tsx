@@ -61,6 +61,7 @@ import { ChatFloorSettingsTab } from "@/components/settings/ChatFloorSettingsTab
 import { EmailSettingsTab } from "@/components/settings/EmailSettingsTab";
 import { AiSettingsTab } from "@/components/settings/AiSettingsTab";
 import { LeadIntakeTaxonomiesTab } from "@/components/settings/LeadIntakeTaxonomiesTab";
+import { DataStorageSettingsTab } from "@/components/settings/DataStorageSettingsTab";
 import { ToggleSwitch } from "@/components/common/ToggleSwitch";
 
 type SettingsTab = "personas" | "agency" | "chat_floor" | "email" | "ai" | "brands" | "taxonomies" | "pipeline" | "privacy" | "notifications" | "data";
@@ -601,7 +602,7 @@ export default function SettingsPage() {
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <Database className={`w-3.5 h-3.5 shrink-0 ${activeTab === "data" ? "text-indigo-400" : "text-slate-400"}`} />
-                        <span className="truncate">Backups &amp; System</span>
+                        <span className="truncate">Data, Storage &amp; Backups</span>
                       </div>
                     </button>
                   </div>
@@ -1853,7 +1854,7 @@ export default function SettingsPage() {
 <script 
   src="${origin}/embed/chat-widget.js" 
   data-brand-id="${brand.id}" 
-  data-color="${brand.primaryColor}" 
+  ${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `data-tenant="${currentUser.tenantId}" \n  ` : ""}data-color="${brand.primaryColor}" 
   defer>
 </script>`}
                             </pre>
@@ -1865,7 +1866,7 @@ export default function SettingsPage() {
                               handleCopyBrandSnippet(
                                 brand.id,
                                 "script",
-                                `<!-- OmniFlow Live Chat Widget for ${brand.name} -->\n<script \n  src="${origin}/embed/chat-widget.js" \n  data-brand-id="${brand.id}" \n  data-color="${brand.primaryColor}" \n  defer>\n</script>`
+                                `<!-- OmniFlow Live Chat Widget for ${brand.name} -->\n<script \n  src="${origin}/embed/chat-widget.js" \n  data-brand-id="${brand.id}" \n  ${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `data-tenant="${currentUser.tenantId}" \n  ` : ""}data-color="${brand.primaryColor}" \n  defer>\n</script>`
                               )
                             }
                             className="w-full py-2 px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
@@ -2209,15 +2210,18 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* TAB 6: Backups & System (Owner only) */}
+      {/* TAB 6: BYO Data, Storage, Backups & System (Owner only) */}
       {activeTab === "data" && isOwner && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 p-6 shadow-2xs space-y-6">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-              <Database className="w-4 h-4 text-indigo-600" />
-              <span>Database Backups &amp; System Maintenance</span>
-            </h3>
-          </div>
+        <div className="space-y-6">
+          <DataStorageSettingsTab />
+
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-6 shadow-2xs space-y-6">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <Database className="w-4 h-4 text-indigo-600" />
+                <span>Database Backups &amp; System Maintenance</span>
+              </h3>
+            </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 flex flex-col justify-between">
@@ -2256,6 +2260,7 @@ export default function SettingsPage() {
               </button>
             </div>
           </div>
+        </div>
         </div>
       )}
         </section>

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { syncAllPendingEmailInteractions } from "@/lib/interactionLogger";
+import { apiErrorResponse } from "@/lib/apiError";
 
 const DEFAULT_SEEDED_THREADS = [
   {
@@ -234,10 +235,7 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to load email threads" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/threads/route.ts", "Failed to load email threads");
   }
 }
 
@@ -287,9 +285,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, thread });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Failed to create email thread" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/threads/route.ts", "Failed to create email thread");
   }
 }

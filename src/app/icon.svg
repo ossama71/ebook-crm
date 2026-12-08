@@ -1,0 +1,13 @@
+<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="pf-bg-grad" x1="2" y1="2" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="55%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#pf-bg-grad)" />
+  <path d="M9.5 13.5C13 11.8 17 12.2 20 14.5C23 12.2 27 11.8 30.5 13.5V26.5C27 24.9 23.2 25.3 20 27.5C16.8 25.3 13 24.9 9.5 26.5V13.5Z" fill="#FFFFFF" fill-opacity="0.96" />
+  <path d="M14 21.5L18.5 17L21.5 19.6L28.5 12.6" stroke="#0F172A" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M24.8 12.4H28.8V16.4" stroke="#0F172A" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import dynamic from "next/dynamic";
 import { useTabNavigation, normalizeTabKey } from "@/context/TabNavigationContext";
+import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 
 // Clean, subtle Skeleton Fallback for initial bundle load
 function TabLoadingFallback({ title }: { title: string }) {
@@ -173,7 +174,9 @@ export function DashboardTabsContainer({
             }
             style={{ display: isActive ? undefined : "none" }}
           >
-            <Component />
+            <ErrorBoundary fallbackTitle={`${config.title} View`}>
+              <Component />
+            </ErrorBoundary>
           </div>
         );
       })}
@@ -181,7 +184,7 @@ export function DashboardTabsContainer({
       {/* Fallback for any unknown / dynamic dashboard sub-route */}
       {!isKnownTab && (
         <main className="flex-1 h-full overflow-y-auto p-2.5 sm:p-3 md:p-3.5 bg-slate-50">
-          {fallbackChildren}
+          <ErrorBoundary fallbackTitle="Dashboard View">{fallbackChildren}</ErrorBoundary>
         </main>
       )}
     </>

@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser, UserRole } from "@/types/auth";
+import { getFriendlyErrorMessage } from "@/lib/clientError";
 import {
   X,
   UserCog,
@@ -167,10 +168,10 @@ export function EditEmployeeModal({
         toast.success(`Staff details for "${realFullName.trim()}" updated successfully.`);
         onClose();
       } else {
-        toast.error(result.error || "Failed to update staff member details.");
+        toast.error(getFriendlyErrorMessage(result.error, "Failed to update staff member details."));
       }
     } catch (err: any) {
-      toast.error(err?.message || "An unexpected error occurred while saving.");
+      toast.error(getFriendlyErrorMessage(err, "An unexpected error occurred while saving."));
     } finally {
       setIsSaving(false);
     }

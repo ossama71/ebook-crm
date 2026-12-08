@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readFile } from "fs/promises";
 import path from "path";
 import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/email";
 import { wsHub } from "@/lib/realtime/wsHub";
+import { apiErrorResponse } from "@/lib/apiError";
+import { readUploadedObject } from "@/lib/objectStorage";
+import { listActiveTenantIds, withResolvedTenant } from "@/lib/tenantRequest";
 
 async function dispatchDueMessages(targetThreadId?: string) {
   const now = new Date();
@@ -46,9 +48,9 @@ async function dispatchDueMessages(targetThreadId?: string) {
         smtpAttachments.push({ filename, content: Buffer.from(b64, "base64"), contentType: mime });
       } else if (typeof a.fileUrl === "string" && a.fileUrl.includes("/uploads/")) {
         try {
-          const safeFile = path.basename(a.fileUrl);
-          const diskBuf = await readFile(path.join(process.cwd(), "public", "uploads", safeFile));
-          smtpAttachments.push({ filename, content: diskBuf, contentType: a.type || undefined });
+          const safeFile = path.basename(a.fileUrl.split("?")[0]);
+          const buf = await readUploadedObject({ fileName: safeFile });
+          smtpAttachments.push({ filename, content: buf, contentType: a.type || undefined });
         } catch {}
       }
     }
@@ -135,39 +137,50 @@ async function dispatchDueMessages(targetThreadId?: string) {
 
 export async function GET() {
   try {
-    const summary = await dispatchDueMessages();
-    return NextResponse.json({ success: true, ...summary });
+    const tenantIds = await listActiveTenantIds();
+    let checked = 0;
+    let dispatched = 0;
+    let failed = 0;
+
+    for (const tenantId of tenantIds) {
+      try {
+        const res = await withResolvedTenant(tenantId, () => dispatchDueMessages());
+        checked += res.checked;
+        dispatched += res.dispatched;
+        failed += res.failed;
+      } catch {
+        // Isolate tenant scheduler failures so one offline client DB never halts other workspaces
+      }
+    }
+
+    return NextResponse.json({ success: true, checked, dispatched, failed });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Scheduler run failed" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/scheduled/run/route.ts", "Scheduler run failed");
   }
 }
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
-    const { threadId, action } = body;
+    const { threadId, action, tenantId: bodyTenantId } = body;
 
-    if (action === "cancel" && threadId) {
-      await prisma.emailMessage.updateMany({
-        where: { threadId, status: "queued" },
-        data: { status: "draft", scheduledFor: null, scheduledMetaJson: null },
-      });
-      await prisma.emailThread.update({
-        where: { id: threadId },
-        data: { folder: "drafts", lastMessageAt: new Date() },
-      });
-      return NextResponse.json({ success: true, cancelled: true });
-    }
+    return await withResolvedTenant(bodyTenantId || request, async () => {
+      if (action === "cancel" && threadId) {
+        await prisma.emailMessage.updateMany({
+          where: { threadId, status: "queued" },
+          data: { status: "draft", scheduledFor: null, scheduledMetaJson: null },
+        });
+        await prisma.emailThread.update({
+          where: { id: threadId },
+          data: { folder: "drafts", lastMessageAt: new Date() },
+        });
+        return NextResponse.json({ success: true, cancelled: true });
+      }
 
-    const summary = await dispatchDueMessages(threadId || undefined);
-    return NextResponse.json({ success: true, ...summary });
+      const summary = await dispatchDueMessages(threadId || undefined);
+      return NextResponse.json({ success: true, ...summary });
+    });
   } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : "Scheduled send failed" },
-      { status: 500 }
-    );
+    return apiErrorResponse(error, "API emails/scheduled/run/route.ts", "Scheduled send failed");
   }
 }
