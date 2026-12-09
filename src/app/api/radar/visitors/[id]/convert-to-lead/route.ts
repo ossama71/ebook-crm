@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessVisitor } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(
@@ -20,6 +21,18 @@ export async function POST(
 
     if (!visitor) {
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
+    }
+    if (!(await canAccessVisitor(sessionUser, visitor))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
+    if (visitor.leadId) {
+      const existingLead = await prisma.lead.findUnique({
+        where: { id: visitor.leadId },
+        include: { books: true },
+      });
+      if (existingLead) {
+        return NextResponse.json({ success: true, lead: existingLead, deduplicated: true });
+      }
     }
 
     const body = await request.json();

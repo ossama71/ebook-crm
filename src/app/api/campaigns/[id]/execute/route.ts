@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readFile } from "fs/promises";
-import path from "path";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
+import { readUploadedObject } from "@/lib/objectStorage";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -57,7 +56,10 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-async function resolveCampaignAttachments(rawAttachments: any): Promise<{
+async function resolveCampaignAttachments(
+  rawAttachments: any,
+  tenantId?: string | null
+): Promise<{
   smtpAttachments: Array<{ filename: string; content?: string | Buffer; contentType?: string }>;
   dbAttachmentsMeta: Array<{ name: string; size: string; type?: string; fileUrl?: string; isOfficial: boolean }>;
 }> {
@@ -72,9 +74,12 @@ async function resolveCampaignAttachments(rawAttachments: any): Promise<{
       smtpAttachments.push({ filename, content: Buffer.from(b64, "base64"), contentType: mime });
     } else if (typeof a.fileUrl === "string" && a.fileUrl.includes("/uploads/")) {
       try {
-        const safeFile = path.basename(a.fileUrl);
-        const diskBuf = await readFile(path.join(process.cwd(), "public", "uploads", safeFile));
-        smtpAttachments.push({ filename, content: diskBuf, contentType: a.type || undefined });
+        const cleanPath = a.fileUrl.split("?")[0];
+        const safeFile = cleanPath.split("/").pop() || "";
+        if (safeFile) {
+          const diskBuf = await readUploadedObject({ tenantId, fileName: safeFile });
+          smtpAttachments.push({ filename, content: diskBuf, contentType: a.type || undefined });
+        }
       } catch {}
     } else if (a.content) {
       smtpAttachments.push({ filename, content: a.content, contentType: a.type || undefined });
@@ -426,12 +431,15 @@ export async function POST(
         closerPersona: persona,
       });
 
-      const { smtpAttachments: testAttachments } = await resolveCampaignAttachments(config.attachments);
+      const { smtpAttachments: testAttachments } = await resolveCampaignAttachments(
+        config.attachments,
+        sessionUser.tenantId
+      );
       const fromEmail =
         personaAccount?.brandEmail ||
         brandAccount?.fromEmail ||
         settings.defaultFromEmail ||
-        "consulting@apexpublishers.com";
+        "";
       const dispatch = await sendEmail({
         to: String(sendTestTo).trim(),
         recipientName: "CRM Test Preview",
@@ -639,25 +647,49 @@ export async function POST(
           },
         });
 
-        const htmlBody = buildEmailHtml({
-          bodyText: bodyRaw,
-          brandName: effectiveBrandName,
-          closerPersona: customerPersona,
-        });
-
         const { settings, brandAccount } = await getActiveEmailSettings(
           effectiveBrandId || undefined,
           sessionUser.id
         );
+        const appBase = (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "http://localhost:3000").replace(/\/+$/, "");
+        const activeTenantId = sessionUser.tenantId || "omni-tenant-01";
+        const tenantParam = `tenant=${encodeURIComponent(activeTenantId)}`;
+        const openPixelUrl =
+          settings.enableOpenTracking !== false
+            ? `${appBase}/api/campaigns/track/open?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&log=${encodeURIComponent(execLog.id)}&${tenantParam}`
+            : undefined;
+        const unsubscribeUrl =
+          settings.enableUnsubscribeFooter !== false
+            ? `${appBase}/api/campaigns/track/unsubscribe?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&${tenantParam}`
+            : undefined;
+
+        const bodyWithClickTracking =
+          settings.enableClickTracking !== false
+            ? bodyRaw.replace(
+                /href=(["'])(https?:\/\/[^"']+)\1/gi,
+                (_m, q, targetUrl) =>
+                  `href=${q}${appBase}/api/campaigns/track/click?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&log=${encodeURIComponent(execLog.id)}&${tenantParam}&url=${encodeURIComponent(targetUrl)}${q}`
+              )
+            : bodyRaw;
+
+        const htmlBody = buildEmailHtml({
+          bodyText: bodyWithClickTracking,
+          brandName: effectiveBrandName,
+          closerPersona: customerPersona,
+          openPixelUrl,
+          unsubscribeUrl,
+        });
+
         const fromEmail =
           bp?.brandEmail ||
           brandAccount?.fromEmail ||
           settings.defaultFromEmail ||
-          "consulting@apexpublishers.com";
+          "";
         const fromName = customerPersona;
 
         const { smtpAttachments, dbAttachmentsMeta } = await resolveCampaignAttachments(
-          config.attachments
+          config.attachments,
+          sessionUser.tenantId
         );
 
         const dispatchRes = await sendEmail({

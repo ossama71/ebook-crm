@@ -2,18 +2,69 @@ const http = require("http");
 const { parse } = require("url");
 const next = require("next");
 const { WebSocketServer } = require("ws");
+const { jwtVerify } = require("jose");
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.BIND_HOST || (dev ? "localhost" : "0.0.0.0");
 const port = parseInt(process.env.PORT || "3000", 10);
 const DEFAULT_TENANT_ID = "omni-tenant-01";
+const SESSION_COOKIE_NAME = "omni_session_token";
 const INTERNAL_CRON_SECRET = process.env.JWT_SECRET || "omnipublish-internal-cron";
+const JWT_SECRET_BYTES = new TextEncoder().encode(
+  process.env.JWT_SECRET || "super-secret-jwt-key-replace-in-production-omnipublish-2026"
+);
+
+function parseCookieHeader(cookieHeader) {
+  const out = {};
+  if (!cookieHeader || typeof cookieHeader !== "string") return out;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+async function verifyRepSessionFromRequest(req) {
+  try {
+    const cookies = parseCookieHeader(req?.headers?.cookie || "");
+    const token = cookies[SESSION_COOKIE_NAME];
+    if (!token) return null;
+    const { payload } = await jwtVerify(token, JWT_SECRET_BYTES);
+    if (!payload || typeof payload.userId !== "string") return null;
+    return {
+      userId: payload.userId,
+      tenantId: typeof payload.tenantId === "string" && payload.tenantId.trim()
+        ? payload.tenantId.trim()
+        : DEFAULT_TENANT_ID,
+      role: typeof payload.role === "string" ? payload.role : "sales_rep",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getActiveTenantId(explicitTenantId) {
+  const fromAls =
+    typeof globalThis.__omniGetCurrentTenantId === "function"
+      ? globalThis.__omniGetCurrentTenantId()
+      : undefined;
+  return explicitTenantId || fromAls || DEFAULT_TENANT_ID;
+}
 
 function scopeRoom(room, tenantId) {
-  if (!room || room.startsWith("t:") || !tenantId || tenantId === DEFAULT_TENANT_ID) {
+  if (!room || room.startsWith("t:")) return room;
+  const resolved = getActiveTenantId(tenantId);
+  if (!resolved || resolved === DEFAULT_TENANT_ID) {
     return room;
   }
-  return `t:${tenantId}:${room}`;
+  return `t:${resolved}:${room}`;
 }
 
 const app = next({ dev, hostname, port });
@@ -59,9 +110,15 @@ class RealtimeWsHub {
     return fullMeta;
   }
 
-  hasConnectedVisitorSocket(visitorId) {
+  hasConnectedVisitorSocket(visitorId, explicitTenantId) {
+    const tenantId = getActiveTenantId(explicitTenantId);
     for (const [ws, meta] of this.clients) {
-      if (meta.role === "visitor" && meta.visitorId === visitorId && ws.readyState === 1) {
+      if (
+        meta.role === "visitor" &&
+        meta.visitorId === visitorId &&
+        meta.tenantId === tenantId &&
+        ws.readyState === 1
+      ) {
         return true;
       }
     }
@@ -85,11 +142,15 @@ class RealtimeWsHub {
       clearTimeout(call.ringTimeout);
     }
     this.activeCalls.delete(callId);
-    if (this.visitorActiveCall.get(call.visitorId) === callId) {
-      this.visitorActiveCall.delete(call.visitorId);
+    const vKey = `${call.tenantId}:${call.visitorId}`;
+    if (this.visitorActiveCall.get(vKey) === callId) {
+      this.visitorActiveCall.delete(vKey);
     }
-    if (call.callerUserId && this.userActiveCall.get(call.callerUserId) === callId) {
-      this.userActiveCall.delete(call.callerUserId);
+    if (call.callerUserId) {
+      const uKey = `${call.tenantId}:${call.callerUserId}`;
+      if (this.userActiveCall.get(uKey) === callId) {
+        this.userActiveCall.delete(uKey);
+      }
     }
     if (notifyRemaining) {
       const endPayload = {
@@ -99,7 +160,7 @@ class RealtimeWsHub {
         callerUserId: call.callerUserId,
         callerTabId: call.callerTabId,
       };
-      this.broadcastToRoom(scopeRoom(`visitor_${call.visitorId}`, call.tenantId), "call:end", endPayload);
+      this.broadcastToRoom(`visitor_${call.visitorId}`, "call:end", endPayload, call.tenantId);
       this.sendToSocket(call.callerWs, "call:end", endPayload);
     }
     return call;
@@ -148,14 +209,14 @@ class RealtimeWsHub {
     if (meta && meta.visitorId) {
       let hasOther = false;
       for (const [otherWs, otherMeta] of this.clients) {
-        if (otherWs !== ws && otherMeta.visitorId === meta.visitorId) {
+        if (otherWs !== ws && otherMeta.visitorId === meta.visitorId && otherMeta.tenantId === meta.tenantId) {
           hasOther = true;
           break;
         }
       }
       if (!hasOther) {
         this.setVisitorPresence(meta.visitorId, { isOnline: false, isTabFocused: false }, meta.tenantId);
-        const ringingCallId = this.visitorActiveCall.get(meta.visitorId);
+        const ringingCallId = this.visitorActiveCall.get(`${meta.tenantId}:${meta.visitorId}`);
         if (ringingCallId) {
           this.cleanupCall(ringingCallId, "visitor_disconnected", true);
         }
@@ -180,33 +241,36 @@ class RealtimeWsHub {
 
   setVisitorPresence(visitorId, presence = {}, explicitTenantId) {
     if (!visitorId) return;
-    const current = this.visitorPresence.get(visitorId) || { isOnline: true, isTabFocused: true, lastSeen: Date.now() };
+    const tenantId = getActiveTenantId(explicitTenantId);
+    const pKey = `${tenantId}:${visitorId}`;
+    const current = this.visitorPresence.get(pKey) || { isOnline: true, isTabFocused: true, lastSeen: Date.now() };
     const updated = {
       isOnline: presence.isOnline !== undefined ? presence.isOnline : current.isOnline,
       isTabFocused: presence.isTabFocused !== undefined ? presence.isTabFocused : current.isTabFocused,
       lastSeen: Date.now(),
-      tenantId: explicitTenantId || current.tenantId || DEFAULT_TENANT_ID,
+      tenantId,
     };
-    this.visitorPresence.set(visitorId, updated);
+    this.visitorPresence.set(pKey, updated);
 
     const tabStatus = !updated.isOnline ? "offline" : (updated.isTabFocused ? "active" : "away");
 
-    this.broadcastToRoom(scopeRoom("reps_floor", updated.tenantId), "visitor:presence", {
+    this.broadcastToRoom("reps_floor", "visitor:presence", {
       visitorId,
       isOnline: updated.isOnline,
       isTabFocused: updated.isTabFocused,
       tabStatus,
-    });
-    this.broadcastToRoom(scopeRoom(`visitor_${visitorId}`, updated.tenantId), "visitor:presence", {
+    }, tenantId);
+    this.broadcastToRoom(`visitor_${visitorId}`, "visitor:presence", {
       visitorId,
       isOnline: updated.isOnline,
       isTabFocused: updated.isTabFocused,
       tabStatus,
-    });
+    }, tenantId);
   }
 
-  getVisitorPresence(visitorId) {
-    const presence = this.visitorPresence.get(visitorId);
+  getVisitorPresence(visitorId, explicitTenantId) {
+    const tenantId = getActiveTenantId(explicitTenantId);
+    const presence = this.visitorPresence.get(`${tenantId}:${visitorId}`);
     if (!presence) return undefined;
     const tabStatus = !presence.isOnline ? "offline" : (presence.isTabFocused ? "active" : "away");
     return {
@@ -223,13 +287,14 @@ class RealtimeWsHub {
     }
   }
 
-  broadcastToRoom(room, type, payload) {
-    const roomSet = this.rooms.get(room);
+  broadcastToRoom(room, type, payload, explicitTenantId) {
+    const scoped = scopeRoom(room, explicitTenantId);
+    const roomSet = this.rooms.get(scoped);
     if (!roomSet || roomSet.size === 0) return;
 
     const message = {
       type,
-      room,
+      room: scoped,
       payload,
       timestamp: Date.now(),
     };
@@ -240,7 +305,7 @@ class RealtimeWsHub {
         try {
           ws.send(serialized);
         } catch (err) {
-          console.error(`[WsHub] Error sending to room ${room}:`, err);
+          console.error(`[WsHub] Error sending to room ${scoped}:`, err);
         }
       }
     }
@@ -283,6 +348,13 @@ class RealtimeWsHub {
 
         case "join_room":
           if (message.room) {
+            if (
+              senderMeta.role === "visitor" &&
+              message.room !== `visitor_${senderMeta.visitorId}` &&
+              message.room !== scopeRoom(`visitor_${senderMeta.visitorId}`, senderTenantId)
+            ) {
+              break;
+            }
             const scoped = scopeRoom(message.room, senderTenantId);
             this.joinRoom(ws, scoped);
             if (ws.readyState === 1) {
@@ -303,25 +375,35 @@ class RealtimeWsHub {
 
         case "chat:typing":
           if (message.room) {
-            this.broadcastToRoom(scopeRoom(message.room, senderTenantId), "chat:typing", message.payload);
+            if (
+              senderMeta.role === "visitor" &&
+              message.room !== `visitor_${senderMeta.visitorId}` &&
+              message.room !== scopeRoom(`visitor_${senderMeta.visitorId}`, senderTenantId)
+            ) {
+              break;
+            }
+            this.broadcastToRoom(message.room, "chat:typing", message.payload, senderTenantId);
           }
           break;
 
         case "visitor:tab_state":
           if (message.payload && typeof message.payload.visitorId === "string") {
-            const vId = message.payload.visitorId;
+            const vId = senderMeta.role === "visitor" ? senderMeta.visitorId : message.payload.visitorId;
+            if (!vId) break;
             const isTabFocused = Boolean(message.payload.isTabFocused);
             this.setVisitorPresence(vId, { isOnline: true, isTabFocused }, senderTenantId);
           }
           break;
 
         case "call:invite": {
+          if (senderMeta.role !== "rep") break;
           const p = message.payload || {};
-          const { callId, visitorId, callerUserId, callerPersona, brandName, callerTabId } = p;
+          const { callId, visitorId, callerPersona, brandName, callerTabId } = p;
           if (!callId || !visitorId) break;
-          const callTenantId = p.tenantId || senderTenantId;
+          const callTenantId = senderTenantId;
+          const callerUserId = senderMeta.userId || p.callerUserId || null;
 
-          if (!this.hasConnectedVisitorSocket(visitorId)) {
+          if (!this.hasConnectedVisitorSocket(visitorId, callTenantId)) {
             this.sendToSocket(ws, "call:unavailable", {
               callId,
               visitorId,
@@ -331,7 +413,8 @@ class RealtimeWsHub {
             break;
           }
 
-          const existingVisitorCallId = this.visitorActiveCall.get(visitorId);
+          const vCallKey = `${callTenantId}:${visitorId}`;
+          const existingVisitorCallId = this.visitorActiveCall.get(vCallKey);
           if (existingVisitorCallId && existingVisitorCallId !== callId) {
             this.sendToSocket(ws, "call:busy", {
               callId,
@@ -343,7 +426,8 @@ class RealtimeWsHub {
           }
 
           if (callerUserId) {
-            const existingRepCallId = this.userActiveCall.get(callerUserId);
+            const uCallKey = `${callTenantId}:${callerUserId}`;
+            const existingRepCallId = this.userActiveCall.get(uCallKey);
             if (existingRepCallId && existingRepCallId !== callId) {
               this.sendToSocket(ws, "call:busy", {
                 callId,
@@ -366,7 +450,7 @@ class RealtimeWsHub {
             callId,
             visitorId,
             tenantId: callTenantId,
-            callerUserId: callerUserId || null,
+            callerUserId,
             callerTabId: callerTabId || null,
             callerWs: ws,
             calleeWs: null,
@@ -374,26 +458,31 @@ class RealtimeWsHub {
             startedAt: Date.now(),
             ringTimeout,
           });
-          this.visitorActiveCall.set(visitorId, callId);
+          this.visitorActiveCall.set(vCallKey, callId);
           if (callerUserId) {
-            this.userActiveCall.set(callerUserId, callId);
+            this.userActiveCall.set(`${callTenantId}:${callerUserId}`, callId);
           }
 
-          this.broadcastToRoom(scopeRoom(`visitor_${visitorId}`, callTenantId), "call:invite", {
+          this.broadcastToRoom(`visitor_${visitorId}`, "call:invite", {
             callId,
             visitorId,
             callerUserId,
             callerPersona: callerPersona || "Publishing Specialist",
             brandName: brandName || "Support Desk",
             callerTabId,
-          });
+          }, callTenantId);
           break;
         }
 
         case "call:accept": {
           const p = message.payload || {};
           const call = this.activeCalls.get(p.callId);
-          if (!call || call.visitorId !== p.visitorId) {
+          if (
+            !call ||
+            call.tenantId !== senderTenantId ||
+            call.visitorId !== p.visitorId ||
+            (senderMeta.role === "visitor" && senderMeta.visitorId !== call.visitorId)
+          ) {
             this.sendToSocket(ws, "call:end", {
               callId: p.callId,
               visitorId: p.visitorId,
@@ -402,7 +491,6 @@ class RealtimeWsHub {
             break;
           }
           if (call.state !== "ringing") {
-            // Another tab already accepted this call
             this.sendToSocket(ws, "call:taken", {
               callId: p.callId,
               visitorId: p.visitorId,
@@ -416,7 +504,6 @@ class RealtimeWsHub {
           call.state = "connected";
           call.calleeWs = ws;
 
-          // Tell other visitor tabs to hide the incoming call prompt
           for (const clientWs of this.rooms.get(scopeRoom(`visitor_${call.visitorId}`, call.tenantId)) || []) {
             if (clientWs !== ws) {
               this.sendToSocket(clientWs, "call:taken", {
@@ -437,7 +524,11 @@ class RealtimeWsHub {
         case "call:decline": {
           const p = message.payload || {};
           const call = this.activeCalls.get(p.callId);
-          if (call) {
+          if (
+            call &&
+            call.tenantId === senderTenantId &&
+            (ws === call.callerWs || (senderMeta.role === "visitor" && senderMeta.visitorId === call.visitorId))
+          ) {
             this.cleanupCall(p.callId, p.reason || "declined", false);
             const declinePayload = {
               callId: call.callId,
@@ -446,7 +537,7 @@ class RealtimeWsHub {
               callerTabId: call.callerTabId,
             };
             this.sendToSocket(call.callerWs, "call:decline", declinePayload);
-            this.broadcastToRoom(scopeRoom(`visitor_${call.visitorId}`, call.tenantId), "call:taken", declinePayload);
+            this.broadcastToRoom(`visitor_${call.visitorId}`, "call:taken", declinePayload, call.tenantId);
           }
           break;
         }
@@ -457,14 +548,14 @@ class RealtimeWsHub {
         case "call:mute_state": {
           const p = message.payload || {};
           const call = this.activeCalls.get(p.callId);
-          if (!call) break;
+          if (!call || call.tenantId !== senderTenantId) break;
           if (ws === call.callerWs) {
             if (call.calleeWs) {
               this.sendToSocket(call.calleeWs, message.type, p);
             } else {
-              this.broadcastToRoom(scopeRoom(`visitor_${call.visitorId}`, call.tenantId), message.type, p);
+              this.broadcastToRoom(`visitor_${call.visitorId}`, message.type, p, call.tenantId);
             }
-          } else {
+          } else if (ws === call.calleeWs || (senderMeta.role === "visitor" && senderMeta.visitorId === call.visitorId)) {
             this.sendToSocket(call.callerWs, message.type, {
               ...p,
               callerTabId: call.callerTabId,
@@ -475,17 +566,22 @@ class RealtimeWsHub {
 
         case "call:end": {
           const p = message.payload || {};
-          if (p.callId && this.activeCalls.has(p.callId)) {
+          const call = p.callId ? this.activeCalls.get(p.callId) : null;
+          if (
+            call &&
+            call.tenantId === senderTenantId &&
+            (ws === call.callerWs || ws === call.calleeWs || senderMeta.role === "rep" || senderMeta.visitorId === call.visitorId)
+          ) {
             this.cleanupCall(p.callId, p.reason || "ended", true);
-          } else if (p.visitorId) {
-            this.broadcastToRoom(scopeRoom(`visitor_${p.visitorId}`, senderTenantId), "call:end", p);
+          } else if (p.visitorId && (senderMeta.role === "rep" || senderMeta.visitorId === p.visitorId)) {
+            this.broadcastToRoom(`visitor_${p.visitorId}`, "call:end", p, senderTenantId);
           }
           break;
         }
 
         default:
-          if (message.room) {
-            this.broadcastToRoom(scopeRoom(message.room, senderTenantId), message.type, message.payload);
+          if (message.room && senderMeta.role !== "visitor") {
+            this.broadcastToRoom(message.room, message.type, message.payload, senderTenantId);
           }
           break;
       }
@@ -510,24 +606,65 @@ app.prepare().then(() => {
   const wss = new WebSocketServer({ noServer: true });
   globalThis.__apexWss = wss;
 
-  server.on("upgrade", (req, socket, head) => {
-    const { pathname } = parse(req.url || "", true);
+  server.on("upgrade", async (req, socket, head) => {
+    const { pathname, query } = parse(req.url || "", true);
 
     // Only intercept requests directed to WebSocket endpoints
     if (pathname === "/api/ws" || pathname === "/ws") {
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit("connection", ws, req);
-      });
+      try {
+        const rawRole = String(query.role || "rep");
+        let authMeta = null;
+
+        if (rawRole === "visitor") {
+          const visitorId = typeof query.visitorId === "string" ? query.visitorId.trim() : "";
+          if (!visitorId) {
+            socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+            socket.destroy();
+            return;
+          }
+          const rawTenant = String(query.tenant || query.t || "").trim();
+          let resolvedTenantId = rawTenant || DEFAULT_TENANT_ID;
+          if (rawTenant && typeof globalThis.__omniResolveTenantId === "function") {
+            resolvedTenantId = await globalThis.__omniResolveTenantId(rawTenant).catch(() => resolvedTenantId);
+          }
+          authMeta = {
+            role: "visitor",
+            userId: undefined,
+            visitorId,
+            tenantId: resolvedTenantId,
+          };
+        } else {
+          const session = await verifyRepSessionFromRequest(req);
+          if (!session) {
+            socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+            socket.destroy();
+            return;
+          }
+          authMeta = {
+            role: "rep",
+            userId: session.userId,
+            visitorId: undefined,
+            tenantId: session.tenantId,
+          };
+        }
+
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit("connection", ws, req, authMeta);
+        });
+      } catch {
+        socket.destroy();
+      }
     }
     // Note: Do NOT destroy socket for other paths, as Next.js HMR uses /_next/webpack-hmr
   });
 
-  wss.on("connection", (ws, req) => {
+  wss.on("connection", (ws, req, authMeta) => {
     const { query } = parse(req.url || "", true);
-    const role = query.role || "rep";
-    const userId = query.userId;
-    const visitorId = query.visitorId;
-    const tenantId = String(query.tenant || query.t || DEFAULT_TENANT_ID);
+    const meta = authMeta || {};
+    const role = meta.role || "rep";
+    const userId = meta.userId;
+    const visitorId = meta.visitorId;
+    const tenantId = meta.tenantId || DEFAULT_TENANT_ID;
     const isTabFocusedOnConnect = query.tabFocused !== "0";
 
     hub.registerClient(ws, { role, userId, visitorId, tenantId, isTabFocused: isTabFocusedOnConnect });
@@ -535,13 +672,16 @@ app.prepare().then(() => {
     if (role === "visitor" && visitorId) {
       hub.setVisitorPresence(visitorId, { isOnline: true, isTabFocused: isTabFocusedOnConnect }, tenantId);
       if (isTabFocusedOnConnect) {
-        hub.broadcastToRoom(scopeRoom("reps_floor", tenantId), "visitor:arrived", { visitorId });
+        hub.broadcastToRoom("reps_floor", "visitor:arrived", { visitorId }, tenantId);
       }
     }
 
     if (query.room) {
       const rooms = Array.isArray(query.room) ? query.room : [query.room];
-      rooms.forEach((r) => hub.joinRoom(ws, scopeRoom(r, tenantId)));
+      rooms.forEach((r) => {
+        if (role === "visitor" && r !== `visitor_${visitorId}`) return;
+        hub.joinRoom(ws, scopeRoom(r, tenantId));
+      });
     }
 
     // Acknowledge connection
@@ -590,10 +730,21 @@ app.prepare().then(() => {
   const scheduledEmailInterval = setInterval(() => {
     if (isScheduledTickRunning) return;
     isScheduledTickRunning = true;
-    const req = http.get(`http://127.0.0.1:${port}/api/emails/scheduled/run`, (resp) => {
-      resp.resume();
-      isScheduledTickRunning = false;
-    });
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/api/emails/scheduled/run",
+        method: "GET",
+        headers: {
+          "x-internal-cron-secret": INTERNAL_CRON_SECRET,
+        },
+      },
+      (resp) => {
+        resp.resume();
+        isScheduledTickRunning = false;
+      }
+    );
     req.on("error", () => {
       isScheduledTickRunning = false;
     });
@@ -601,6 +752,7 @@ app.prepare().then(() => {
       req.destroy();
       isScheduledTickRunning = false;
     });
+    req.end();
   }, 30000);
 
   // Daily + Startup Automatic Tenant Schema Migration Sweep

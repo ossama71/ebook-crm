@@ -93,8 +93,8 @@ interface CRMSettingsState {
 }
 
 const DEFAULT_SETTINGS: CRMSettingsState = {
-  agencyLegalName: "Apex Media Holdings LLC",
-  supportEmail: "ops@apexpublishers.com",
+  agencyLegalName: "",
+  supportEmail: "",
   operationalTimezone: "America/New_York",
   baseCurrency: "USD ($)",
   didPrefix: "+1 (302)",
@@ -104,7 +104,6 @@ const DEFAULT_SETTINGS: CRMSettingsState = {
   defaultDepositPercent: 50,
   quickScheduleChannels: ["Phone Call", "Email", "Text / SMS", "Contract Review Call"],
 
-  // User requested: "do not mask the data to anyone, we will see where to apply masking later"
   dataMaskingEnabled: false,
   maskPhoneNumberForReps: false,
   maskEmailForReps: false,
@@ -120,13 +119,34 @@ export default function SettingsPage() {
   const isOwner = currentUser?.role === "owner";
   const [activeTab, setActiveTab] = useState<SettingsTab>(isOwner ? "agency" : "personas");
 
+  // Support deep linking via /dashboard/settings?tab=...
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const rawParam = new URLSearchParams(window.location.search).get("tab");
+    const aliasMap: Record<string, SettingsTab> = {
+      data_storage: "data",
+      chat: "chat_floor",
+      followups: "pipeline",
+    };
+    const resolved = (rawParam && (aliasMap[rawParam] || rawParam)) as SettingsTab | null;
+    const validTabs: SettingsTab[] = [
+      "agency", "brands", "personas", "data", "chat_floor", "email", "ai", "taxonomies", "pipeline", "privacy", "notifications",
+    ];
+    if (resolved && validTabs.includes(resolved)) {
+      setActiveTab(resolved);
+    }
+  }, []);
+
   // Enforce role-based tab restriction: non-owners can access personas, genres, or notifications
   useEffect(() => {
     if (!isOwner && activeTab !== "personas" && activeTab !== "taxonomies" && activeTab !== "notifications") {
       setActiveTab("personas");
     }
   }, [isOwner, activeTab]);
-  const [settings, setSettings] = useState<CRMSettingsState>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<CRMSettingsState>(() => ({
+    ...DEFAULT_SETTINGS,
+    agencyLegalName: agencyName && agencyName !== "PublishFlow Workspace" ? agencyName : "",
+  }));
   const [editingBrands, setEditingBrands] = useState<BrandInfo[]>(brands);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [isCreateBrandModalOpen, setIsCreateBrandModalOpen] = useState(false);
@@ -141,6 +161,8 @@ export default function SettingsPage() {
   const [activeBrandSubTab, setActiveBrandSubTab] = useState<Record<string, "overview" | "address" | "docs" | "chat_widget">>({});
   const [expandedDocTerms, setExpandedDocTerms] = useState<Record<string, boolean>>({});
   const [uploadToast, setUploadToast] = useState<string | null>(null);
+  const docFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const pendingDocUploadRef = React.useRef<{ brandId: string; docType: "nda" | "contract" } | null>(null);
   const [brandToDelete, setBrandToDelete] = useState<BrandInfo | null>(null);
   const [brandAlertMessage, setBrandAlertMessage] = useState<string | null>(null);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
@@ -161,35 +183,69 @@ export default function SettingsPage() {
     }
   };
 
-  // Load from localStorage on mount
+  // Load shared CRM settings from PostgreSQL first, falling back to local cache
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem("omni_crm_settings");
-      if (saved) {
-        setSettings(prev => ({ ...prev, ...JSON.parse(saved) }));
-      }
-    } catch {
-      // Default fallback
+    let active = true;
+    async function loadSharedSettings() {
+      try {
+        const res = await fetch("/api/settings/chat", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          const rawJson = data?.settings?.crmSettingsJson;
+          if (rawJson && active) {
+            const parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+            setSettings((prev) => ({
+              ...prev,
+              ...parsed,
+              agencyLegalName: parsed.agencyLegalName || agencyName || prev.agencyLegalName,
+            }));
+            return;
+          }
+        }
+      } catch {}
+      try {
+        const saved = localStorage.getItem("omni_crm_settings");
+        if (saved && active) {
+          setSettings((prev) => ({ ...prev, ...JSON.parse(saved) }));
+        }
+      } catch {}
     }
-  }, []);
+    loadSharedSettings();
+    return () => {
+      active = false;
+    };
+  }, [agencyName]);
 
   // Keep editingBrands synced with AuthContext
   useEffect(() => {
     setEditingBrands(brands);
   }, [brands]);
 
-  // Handle Save
-  const handleSave = (tabName: string) => {
+  // Handle Save (persists shared CRM settings to PostgreSQL + updates brands)
+  const handleSave = async (tabName: string) => {
     try {
       localStorage.setItem("omni_crm_settings", JSON.stringify(settings));
       if (settings.agencyLegalName.trim()) {
         updateAgencyName(settings.agencyLegalName.trim());
       }
-      updateBrands(editingBrands);
-      setSavedNotice(`${tabName} settings updated successfully!`);
+      if (isOwner) {
+        const res = await fetch("/api/settings/chat", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ crmSettingsJson: settings }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          setSavedNotice(errData?.error || "Failed to save settings to workspace database.");
+          setTimeout(() => setSavedNotice(null), 4000);
+          return;
+        }
+        updateBrands(editingBrands);
+      }
+      setSavedNotice(`${tabName} settings saved to workspace database!`);
       setTimeout(() => setSavedNotice(null), 3500);
     } catch {
-      setSavedNotice("Failed to save settings to browser storage. Please check permissions.");
+      setSavedNotice("Failed to save settings. Please check your connection and permissions.");
       setTimeout(() => setSavedNotice(null), 3500);
     }
   };
@@ -229,28 +285,47 @@ export default function SettingsPage() {
     );
   };
 
-  // Simulate PDF template replacement upload
-  const handleSimulateUpload = (brandId: string, docType: "nda" | "contract") => {
-    const brand = editingBrands.find(b => b.id === brandId);
-    const brandPrefix = brand?.name.split(" ")[0] || "Omni";
-    const fakeFileName =
-      docType === "nda"
-        ? `${brandPrefix}-Mutual-NDA-Master-Template.pdf`
-        : `${brandPrefix}-Master-Sales-Contract-2026.pdf`;
+  // Real PDF template file picker & upload via /api/upload
+  const handleUploadBrandDoc = (brandId: string, docType: "nda" | "contract") => {
+    pendingDocUploadRef.current = { brandId, docType };
+    docFileInputRef.current?.click();
+  };
 
-    handleUpdateBrandDoc(brandId, docType, {
-      fileName: fakeFileName,
-      fileSize: docType === "nda" ? "740 KB" : "1.5 MB",
-      version: "v3.2 (Uploaded & Verified)",
-      lastUpdated: new Date().toISOString().slice(0, 10),
-    });
+  const handleDocFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const target = pendingDocUploadRef.current;
+    e.target.value = "";
+    if (!file || !target) return;
 
-    setUploadToast(
-      `✓ Official ${docType === "nda" ? "Mutual NDA" : "Sales Contract"} PDF template uploaded for ${
-        brand?.name || "brand"
-      }. Rep signature bindings and guardrails are synchronized!`
-    );
-    setTimeout(() => setUploadToast(null), 4500);
+    const brand = editingBrands.find((b) => b.id === target.brandId);
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("category", target.docType === "nda" ? "NDA Template" : "Sales Contract Template");
+
+    try {
+      const res = await fetch("/api/upload", { method: "POST", body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setUploadToast(data?.error || "Failed to upload PDF template.");
+        setTimeout(() => setUploadToast(null), 4000);
+        return;
+      }
+
+      handleUpdateBrandDoc(target.brandId, target.docType, {
+        fileName: data.fileName || file.name,
+        fileSize: data.fileSize || `${Math.max(1, Math.round(file.size / 1024))} KB`,
+        version: "Uploaded (Click Save All Changes to persist)",
+        lastUpdated: new Date().toISOString().slice(0, 10),
+      });
+
+      setUploadToast(
+        `✓ Uploaded "${data.fileName || file.name}" for ${brand?.name || "brand"}. Click "Save All Changes" to apply.`
+      );
+      setTimeout(() => setUploadToast(null), 4500);
+    } catch {
+      setUploadToast("Network error while uploading PDF template.");
+      setTimeout(() => setUploadToast(null), 4000);
+    }
   };
 
   const handleAddBrand = () => {
@@ -335,18 +410,27 @@ export default function SettingsPage() {
     }
   };
 
-  // Export Data JSON
-  const handleExportData = () => {
+  // Export Live Database JSON Backup
+  const handleExportData = async () => {
     try {
-      const leads = localStorage.getItem("omni_negotiation_leads") || "[]";
-      const staff = localStorage.getItem("omni_staff_users") || "[]";
+      const [leadsRes, staffRes, brandsRes] = await Promise.all([
+        fetch("/api/leads", { cache: "no-store" }),
+        fetch("/api/employees", { cache: "no-store" }),
+        fetch("/api/brands", { cache: "no-store" }),
+      ]);
+      const [leadsData, staffData, brandsData] = await Promise.all([
+        leadsRes.json().catch(() => ({})),
+        staffRes.json().catch(() => ({})),
+        brandsRes.json().catch(() => ({})),
+      ]);
+
       const exportObject = {
         exportedAt: new Date().toISOString(),
-        agencyName: settings.agencyLegalName,
+        companyName: settings.agencyLegalName || agencyName || "PublishFlow Workspace",
         settings,
-        brands: editingBrands,
-        staff: JSON.parse(staff),
-        leads: JSON.parse(leads),
+        brands: Array.isArray(brandsData?.brands) ? brandsData.brands : editingBrands,
+        staff: Array.isArray(staffData?.users) ? staffData.users : [],
+        leads: Array.isArray(leadsData?.leads) ? leadsData.leads : [],
       };
 
       const blob = new Blob([JSON.stringify(exportObject, null, 2)], {
@@ -355,17 +439,24 @@ export default function SettingsPage() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `omnipublish-crm-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.download = `publishflow-crm-backup-${new Date().toISOString().slice(0, 10)}.json`;
       link.click();
       URL.revokeObjectURL(url);
     } catch {
-      setUploadToast("Could not export CRM database backup. Check browser permissions.");
+      setUploadToast("Could not export CRM database backup. Check connection permissions.");
       setTimeout(() => setUploadToast(null), 3500);
     }
   };
 
   return (
     <div className="max-w-7xl mx-auto pb-12 space-y-4">
+      <input
+        ref={docFileInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        onChange={handleDocFileChange}
+        className="hidden"
+      />
       {/* 1. Sleek Executive Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2.5 border-b border-slate-200">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -1061,7 +1152,7 @@ export default function SettingsPage() {
                             type="text"
                             value={brand.legalEntityName || ""}
                             onChange={e => handleUpdateBrand(brand.id, "legalEntityName", e.target.value)}
-                            placeholder="e.g. Apex Publishing Hub LLC"
+                            placeholder="e.g. Beacon Publishing LLC"
                             className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
                           />
                         </div>
@@ -1443,7 +1534,7 @@ export default function SettingsPage() {
                           <div className="pt-2 flex items-center justify-between gap-3 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => handleSimulateUpload(brand.id, "nda")}
+                              onClick={() => handleUploadBrandDoc(brand.id, "nda")}
                               className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs transition flex items-center gap-1.5 cursor-pointer"
                             >
                               <UploadCloud className="w-3.5 h-3.5 text-slate-500" />
@@ -1632,7 +1723,7 @@ export default function SettingsPage() {
                           <div className="pt-2 flex items-center justify-between gap-3 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => handleSimulateUpload(brand.id, "contract")}
+                              onClick={() => handleUploadBrandDoc(brand.id, "contract")}
                               className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs transition flex items-center gap-1.5 cursor-pointer"
                             >
                               <UploadCloud className="w-3.5 h-3.5 text-slate-500" />
@@ -1850,7 +1941,7 @@ export default function SettingsPage() {
                             </p>
 
                             <pre className="p-3 rounded-xl bg-slate-900 text-slate-200 font-mono text-[11px] overflow-x-auto leading-relaxed border border-slate-800 select-all">
-{`<!-- OmniFlow Live Chat Widget for ${brand.name} -->
+{`<!-- PublishFlow Live Chat Widget for ${brand.name} -->
 <script 
   src="${origin}/embed/chat-widget.js" 
   data-brand-id="${brand.id}" 
@@ -1866,7 +1957,7 @@ export default function SettingsPage() {
                               handleCopyBrandSnippet(
                                 brand.id,
                                 "script",
-                                `<!-- OmniFlow Live Chat Widget for ${brand.name} -->\n<script \n  src="${origin}/embed/chat-widget.js" \n  data-brand-id="${brand.id}" \n  ${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `data-tenant="${currentUser.tenantId}" \n  ` : ""}data-color="${brand.primaryColor}" \n  defer>\n</script>`
+                                `<!-- PublishFlow Live Chat Widget for ${brand.name} -->\n<script \n  src="${origin}/embed/chat-widget.js" \n  data-brand-id="${brand.id}" \n  ${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `data-tenant="${currentUser.tenantId}" \n  ` : ""}data-color="${brand.primaryColor}" \n  defer>\n</script>`
                               )
                             }
                             className="w-full py-2 px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
@@ -1902,13 +1993,13 @@ export default function SettingsPage() {
                             </p>
 
                             <pre className="p-3 rounded-xl bg-slate-900 text-slate-200 font-mono text-[11px] overflow-x-auto leading-relaxed border border-slate-800 select-all">
-{`<!-- OmniFlow Embedded Live Chat for ${brand.name} -->
+{`<!-- PublishFlow Embedded Live Chat for ${brand.name} -->
 <iframe 
-  src="${origin}/chat-demo?brandId=${brand.id}&embedded=true" 
+  src="${origin}/chat-demo?brandId=${brand.id}&embedded=true${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}" 
   width="100%" 
   height="640" 
   style="border: none; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);" 
-  allow="clipboard-write">
+  allow="microphone; autoplay; clipboard-write">
 </iframe>`}
                             </pre>
                           </div>
@@ -1919,7 +2010,7 @@ export default function SettingsPage() {
                               handleCopyBrandSnippet(
                                 brand.id,
                                 "iframe",
-                                `<!-- OmniFlow Embedded Live Chat for ${brand.name} -->\n<iframe \n  src="${origin}/chat-demo?brandId=${brand.id}&embedded=true" \n  width="100%" \n  height="640" \n  style="border: none; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);" \n  allow="clipboard-write">\n</iframe>`
+                                `<!-- PublishFlow Embedded Live Chat for ${brand.name} -->\n<iframe \n  src="${origin}/chat-demo?brandId=${brand.id}&embedded=true${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}" \n  width="100%" \n  height="640" \n  style="border: none; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);" \n  allow="microphone; autoplay; clipboard-write">\n</iframe>`
                               )
                             }
                             className="w-full py-2 px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"

@@ -21,8 +21,13 @@ export async function GET(req: NextRequest) {
   try {
     const isLight = req.nextUrl.searchParams.get("light") === "true";
     const explicitTenant = req.nextUrl.searchParams.get("tenant") || req.nextUrl.searchParams.get("t");
-    const sessionUser = explicitTenant ? null : await getSessionUser();
-    const tenantKey = explicitTenant ? req : sessionUser?.tenantId || DEFAULT_TENANT_ID;
+    const sessionUser = await getSessionUser();
+
+    if (!isLight && !sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+
+    const tenantKey = isLight && explicitTenant ? req : sessionUser?.tenantId || DEFAULT_TENANT_ID;
 
     return await withResolvedTenant(tenantKey, async (tenantId) => {
       const now = Date.now();
@@ -46,8 +51,6 @@ export async function GET(req: NextRequest) {
               tagline: true,
               primaryColor: true,
               defaultDomain: true,
-              officialPhoneDid: true,
-              officialSupportEmail: true,
               chatConfig: {
                 select: {
                   visitorAlertSound: true,

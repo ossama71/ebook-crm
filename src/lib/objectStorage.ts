@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import path from "path";
-import { mkdir, readFile, writeFile } from "fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "fs/promises";
 import {
   getDecryptedTenantStorageConfig,
   getTenantById,
@@ -247,13 +247,44 @@ export async function readUploadedObject(params: {
       effectiveTenant,
       safeName
     );
-    try {
-      return await readFile(tenantDiskPath);
-    } catch {
-      // fallback below
-    }
+    return await readFile(tenantDiskPath);
   }
 
   const sharedDiskPath = path.join(process.cwd(), "public", "uploads", safeName);
   return await readFile(sharedDiskPath);
+}
+
+export async function deleteUploadedObject(params: {
+  tenantId?: string | null;
+  fileName: string;
+}): Promise<void> {
+  const safeName = path.basename(params.fileName.split("?")[0]);
+  if (!safeName) return;
+  const effectiveTenant = params.tenantId || getCurrentTenantId();
+  const s3Config = await resolveStorageConfigForTenant(effectiveTenant);
+
+  if (s3Config && effectiveTenant) {
+    const objectKey = `tenants/${effectiveTenant}/uploads/${safeName}`;
+    await signedS3Request({
+      config: s3Config,
+      method: "DELETE",
+      objectKey,
+    }).catch(() => {});
+  }
+
+  if (effectiveTenant && effectiveTenant !== "omni-tenant-01") {
+    const tenantDiskPath = path.join(
+      process.cwd(),
+      "public",
+      "uploads",
+      "tenants",
+      effectiveTenant,
+      safeName
+    );
+    await unlink(tenantDiskPath).catch(() => {});
+    return;
+  }
+
+  const sharedDiskPath = path.join(process.cwd(), "public", "uploads", safeName);
+  await unlink(sharedDiskPath).catch(() => {});
 }

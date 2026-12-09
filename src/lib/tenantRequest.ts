@@ -35,6 +35,14 @@ export async function resolveTenantRecord(identifier?: string | null): Promise<C
   return await getTenantById(DEFAULT_TENANT_ID);
 }
 
+const globalForResolve = globalThis as unknown as {
+  __omniResolveTenantId?: (identifier?: string | null) => Promise<string>;
+};
+globalForResolve.__omniResolveTenantId = async (identifier?: string | null) => {
+  const rec = await resolveTenantRecord(identifier).catch(() => null);
+  return rec?.id || DEFAULT_TENANT_ID;
+};
+
 /**
  * Runs a public or webhook handler inside the resolved tenant's AsyncLocalStorage DB context.
  */

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessLead } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -51,6 +52,13 @@ export async function PATCH(
       return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
     }
 
+    if (!(await canAccessLead(sessionUser, existingLead))) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You do not have access to this lead." },
+        { status: 403 }
+      );
+    }
+
     const {
       pipelineStage,
       campaignCategoryId,
@@ -84,6 +92,21 @@ export async function PATCH(
       publishingPlatforms,
       bookStages,
     } = body;
+
+    if (
+      closerId !== undefined &&
+      closerId !== existingLead.closerId &&
+      closerId !== sessionUser.id &&
+      pipelineStage !== "Cold Lead Pool" &&
+      sessionUser.role !== "owner" &&
+      sessionUser.role !== "sales_lead" &&
+      !sessionUser.canReassignLeads
+    ) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You do not have permission to reassign leads." },
+        { status: 403 }
+      );
+    }
 
     // 1. Prepare Lead data update
     const leadUpdateData: any = {};
@@ -156,7 +179,9 @@ export async function PATCH(
     // 2. Handle Completed Step (if logging outcome)
     if (completedStep) {
       const existingStep = completedStep.id && !completedStep.id.startsWith("flw-")
-        ? await prisma.followupStep.findUnique({ where: { id: completedStep.id } }).catch(() => null)
+        ? await prisma.followupStep.findFirst({
+            where: { id: completedStep.id, leadId: existingLead.id },
+          }).catch(() => null)
         : null;
 
       if (existingStep) {
@@ -240,8 +265,8 @@ export async function PATCH(
 
     // 2b. Mark an existing scheduled follow-up reminder completed cleanly
     if (completeFollowupStepId && !String(completeFollowupStepId).startsWith("flw-")) {
-      await prisma.followupStep.update({
-        where: { id: completeFollowupStepId },
+      await prisma.followupStep.updateMany({
+        where: { id: completeFollowupStepId, leadId: existingLead.id },
         data: {
           status: "completed",
           outcomeType: "Completed",
@@ -354,7 +379,10 @@ export async function PATCH(
 
       if (matchConditions.length > 0) {
         await prisma.liveVisitor.updateMany({
-          where: { OR: matchConditions },
+          where: {
+            ...(existingLead.brandId ? { brandId: existingLead.brandId } : {}),
+            OR: matchConditions,
+          },
           data: {
             ...(syncedAuthorName ? { authorName: syncedAuthorName } : {}),
             ...(pipelineStage === "Cold Lead Pool"

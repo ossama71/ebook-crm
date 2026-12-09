@@ -83,7 +83,7 @@ const DEFAULT_UNIVERSAL_SETTINGS: ChatSettings = {
   csatPromptQuestion: "How was your publishing consultation experience today?",
   allowVisitorEmailTranscript: true,
   autoEmailTranscriptOnResolve: false,
-  transcriptReplyToEmail: "publishing@apexpublishers.com",
+  transcriptReplyToEmail: "support@yourbrand.com",
   unassignedLeadRouting: "pool",
   enablePagePathTracking: true,
   maxPagePathHistory: 10,
@@ -94,7 +94,7 @@ const DEFAULT_UNIVERSAL_SETTINGS: ChatSettings = {
   enableBlacklistFilter: true,
   blockedVisitorMessage: "Live chat is currently unavailable from your network connection.",
   enableReferenceNumbers: true,
-  referenceNumberPrefix: "APX-",
+  referenceNumberPrefix: "PUB-",
   referenceNumberDigits: 5,
   enablePreChatForm: false,
   requirePreChatName: true,
@@ -142,7 +142,7 @@ const DEFAULT_BRAND_CONFIG: BrandChatConfig = {
   botTriggerSeconds: 30,
   botGreetingMessage: "Hello! How can we assist with your manuscript today?",
   autoEmailTranscript: false,
-  supportReplyToEmail: "publishing@apexpublishers.com",
+  supportReplyToEmail: "support@yourbrand.com",
 };
 
 export function ChatFloorSettingsTab() {

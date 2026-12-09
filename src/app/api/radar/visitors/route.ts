@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -566,11 +567,15 @@ export async function POST(request: NextRequest) {
     if (!brand) {
       brand = await prisma.brand.findFirst();
     }
+    if (!(await canAccessBrand(sessionUser, brand?.id, true))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
 
-    // Check if returning visitor is recognized from an existing Lead record
+    // Check if returning visitor is recognized from an existing Lead record within same brand
     const matchingLead = (email?.trim() || phone?.trim())
       ? await prisma.lead.findFirst({
           where: {
+            ...(brand?.id ? { brandId: brand.id } : {}),
             OR: [
               ...(email?.trim() ? [{ emailAddress: email.trim() }] : []),
               ...(phone?.trim() ? [{ phoneNumber: phone.trim() }] : []),
@@ -584,7 +589,7 @@ export async function POST(request: NextRequest) {
     const newVisitor = await prisma.liveVisitor.create({
       data: {
         brandId: brand?.id,
-        brandName: brand?.name || "Apex Publishing Hub",
+        brandName: brand?.name || "Publishing Desk",
         authorName: finalAuthorName,
         email: email?.trim() || matchingLead?.emailAddress || null,
         phone: phone?.trim() || matchingLead?.phoneNumber || null,

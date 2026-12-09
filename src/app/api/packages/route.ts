@@ -1,16 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { getAllowedBrandIds, safeJsonParse } from "@/lib/accessControl";
 import { sanitizePackageItems, sumPackageItems, type PackageLineItem } from "@/types/packages";
 import { apiErrorResponse } from "@/lib/apiError";
 
 function mapDbPackage(pkg: any) {
-  let items: PackageLineItem[] = [];
-  try {
-    items = sanitizePackageItems(JSON.parse(pkg.itemsJson || "[]"));
-  } catch {
-    items = [];
-  }
+  const items: PackageLineItem[] = sanitizePackageItems(safeJsonParse<any[]>(pkg.itemsJson, []));
   return {
     ...pkg,
     items,
@@ -25,7 +21,9 @@ export async function GET() {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 
+    const allowedBrands = await getAllowedBrandIds(sessionUser);
     const rows = await prisma.salesPackage.findMany({
+      where: allowedBrands !== null ? { OR: [{ brandId: null }, { brandId: { in: allowedBrands } }] } : undefined,
       orderBy: { createdAt: "desc" },
     });
 
@@ -43,6 +41,12 @@ export async function POST(request: NextRequest) {
     const sessionUser = await getSessionUser();
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Agency Owner can create packages." },
+        { status: 403 }
+      );
     }
 
     const body = await request.json();

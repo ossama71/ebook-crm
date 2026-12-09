@@ -13,6 +13,12 @@ export async function PATCH(
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Agency Owner can edit contract templates." },
+        { status: 403 }
+      );
+    }
 
     const { id } = await params;
     const existing = await prisma.contractTemplate.findUnique({ where: { id } });
@@ -101,6 +107,12 @@ export async function DELETE(
     const sessionUser = await getSessionUser();
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Agency Owner can edit contract templates." },
+        { status: 403 }
+      );
     }
     if (sessionUser.role !== "owner") {
       return NextResponse.json(

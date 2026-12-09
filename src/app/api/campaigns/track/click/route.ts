@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 
 export async function GET(request: NextRequest) {
   const cid = request.nextUrl.searchParams.get("cid");
@@ -14,36 +15,38 @@ export async function GET(request: NextRequest) {
 
   if (cid && lid) {
     try {
-      if (logId) {
-        const log = await prisma.campaignExecutionLog.findUnique({ where: { id: logId } });
-        if (log && !log.clickedAt) {
-          await prisma.campaignExecutionLog.update({
-            where: { id: log.id },
-            data: { clickedAt: new Date(), status: "replied", outcome: `${log.outcome || "Sent"} • Link Clicked` },
-          });
+      await withResolvedTenant(request, async () => {
+        if (logId) {
+          const log = await prisma.campaignExecutionLog.findUnique({ where: { id: logId } });
+          if (log && !log.clickedAt) {
+            await prisma.campaignExecutionLog.update({
+              where: { id: log.id },
+              data: { clickedAt: new Date(), status: "replied", outcome: `${log.outcome || "Sent"} • Link Clicked` },
+            });
+            await prisma.outreachCampaign.update({
+              where: { id: cid },
+              data: { repliedOrPositiveCount: { increment: 1 } },
+            });
+          }
+        } else {
           await prisma.outreachCampaign.update({
             where: { id: cid },
             data: { repliedOrPositiveCount: { increment: 1 } },
           });
         }
-      } else {
-        await prisma.outreachCampaign.update({
-          where: { id: cid },
-          data: { repliedOrPositiveCount: { increment: 1 } },
-        });
-      }
 
-      await prisma.leadLifecycleEvent.create({
-        data: {
-          leadId: lid,
-          eventType: "link_clicked",
-          channel: "Campaign Link",
-          title: "Prospect Clicked Campaign CTA Link",
-          details: `Destination: ${redirectTarget}`,
-          outcome: "Link Clicked",
-          actorName: "System Tracker",
-          occurredAt: new Date(),
-        },
+        await prisma.leadLifecycleEvent.create({
+          data: {
+            leadId: lid,
+            eventType: "link_clicked",
+            channel: "Campaign Link",
+            title: "Prospect Clicked Campaign CTA Link",
+            details: `Destination: ${redirectTarget}`,
+            outcome: "Link Clicked",
+            actorName: "System Tracker",
+            occurredAt: new Date(),
+          },
+        });
       });
     } catch {
       // ignore tracking errors

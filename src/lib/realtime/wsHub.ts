@@ -127,15 +127,21 @@ export class RealtimeWsHub {
   /**
    * Update visitor presence state (online vs tab switched/away vs offline)
    */
-  public setVisitorPresence(visitorId: string, presence: Partial<{ isOnline: boolean; isTabFocused: boolean }>): void {
+  public setVisitorPresence(
+    visitorId: string,
+    presence: Partial<{ isOnline: boolean; isTabFocused: boolean }>,
+    explicitTenantId?: string
+  ): void {
     if (!visitorId) return;
-    const current = this.visitorPresence.get(visitorId) || { isOnline: true, isTabFocused: true, lastSeen: Date.now() };
+    const tenantId = explicitTenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
+    const key = `${tenantId}:${visitorId}`;
+    const current = this.visitorPresence.get(key) || { isOnline: true, isTabFocused: true, lastSeen: Date.now() };
     const updated = {
       isOnline: presence.isOnline !== undefined ? presence.isOnline : current.isOnline,
       isTabFocused: presence.isTabFocused !== undefined ? presence.isTabFocused : current.isTabFocused,
       lastSeen: Date.now(),
     };
-    this.visitorPresence.set(visitorId, updated);
+    this.visitorPresence.set(key, updated);
 
     const tabStatus = !updated.isOnline ? "offline" : (updated.isTabFocused ? "active" : "away");
 
@@ -144,20 +150,24 @@ export class RealtimeWsHub {
       isOnline: updated.isOnline,
       isTabFocused: updated.isTabFocused,
       tabStatus,
-    });
+    }, tenantId);
     this.broadcastToRoom(`visitor_${visitorId}`, "visitor:presence", {
       visitorId,
       isOnline: updated.isOnline,
       isTabFocused: updated.isTabFocused,
       tabStatus,
-    });
+    }, tenantId);
   }
 
   /**
    * Get visitor presence state
    */
-  public getVisitorPresence(visitorId: string): { isOnline: boolean; isTabFocused: boolean; tabStatus: "active" | "away" | "offline" } | undefined {
-    const presence = this.visitorPresence.get(visitorId);
+  public getVisitorPresence(
+    visitorId: string,
+    explicitTenantId?: string
+  ): { isOnline: boolean; isTabFocused: boolean; tabStatus: "active" | "away" | "offline" } | undefined {
+    const tenantId = explicitTenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
+    const presence = this.visitorPresence.get(`${tenantId}:${visitorId}`);
     if (!presence) return undefined;
     const tabStatus = !presence.isOnline ? "offline" : (presence.isTabFocused ? "active" : "away");
     return {
@@ -188,8 +198,8 @@ export class RealtimeWsHub {
   /**
    * Broadcast an event message to all sockets in a specific room
    */
-  public broadcastToRoom<T = unknown>(room: string, type: string, payload: T): void {
-    const scopedRoom = scopeRoomName(room);
+  public broadcastToRoom<T = unknown>(room: string, type: string, payload: T, explicitTenantId?: string): void {
+    const scopedRoom = scopeRoomName(room, explicitTenantId);
     const roomSet = this.rooms.get(scopedRoom);
     if (!roomSet || roomSet.size === 0) return;
 

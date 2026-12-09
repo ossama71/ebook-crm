@@ -137,8 +137,6 @@ export function Sidebar() {
       label: "Quality Assurance",
       href: "/dashboard/qa",
       icon: ShieldCheck,
-      badge: "Coming Soon",
-      badgeColor: "bg-slate-100 text-slate-600 border border-slate-200",
       activeMatch: (path: string) => path.startsWith("/dashboard/qa"),
     },
     {

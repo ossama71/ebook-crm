@@ -69,7 +69,7 @@ export function BrandDocumentPreviewModal({
   onClose,
   brand,
   docTemplate,
-  closerPersonaName = "Mark Davis",
+  closerPersonaName = "Sales Specialist",
   closerPersonaTitle = "Senior Acquisition Editor & Publishing Director",
 }: BrandDocumentPreviewModalProps) {
   const [selectedLeadIndex, setSelectedLeadIndex] = useState(0);

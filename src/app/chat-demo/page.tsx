@@ -659,11 +659,12 @@ export default function ChatDemoPage() {
       }
       if (!vId) return;
       const payload = JSON.stringify({ action: "leave_page", visitorId: vId });
+      const leaveUrl = `/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`;
       if (typeof navigator !== "undefined" && navigator.sendBeacon) {
         const blob = new Blob([payload], { type: "application/json" });
-        navigator.sendBeacon("/api/public/chat", blob);
+        navigator.sendBeacon(leaveUrl, blob);
       } else {
-        fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
+        fetch(leaveUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: payload,
@@ -933,7 +934,7 @@ export default function ChatDemoPage() {
     );
 
     try {
-      const iceServers = await fetchIceServers();
+      const iceServers = await fetchIceServers(visitorIdRef.current || undefined, tenantSlug || undefined);
       if (!visitorCallRef.current || visitorCallRef.current.callId !== callId) {
         stopCallAudioTimersAndStreams(true);
         return;
@@ -1801,7 +1802,10 @@ export default function ChatDemoPage() {
                             {/* File Attachment Card (Open & Downloadable) */}
                             {m.fileAttachment && (() => {
                               const att = m.fileAttachment;
-                              const fileUrl = att.previewUrl || "";
+                              const rawUrl = att.previewUrl || "";
+                              const fileUrl = rawUrl && visitorId && rawUrl.includes("/api/uploads/") && !rawUrl.includes("visitorId=")
+                                ? `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}visitorId=${encodeURIComponent(visitorId)}`
+                                : rawUrl;
                               const isImage = /\.(png|jpg|jpeg|gif|webp|svg)$/i.test(att.fileName || "") ||
                                 ["png", "jpg", "jpeg", "gif", "webp", "svg"].includes((att.fileType || "").toLowerCase());
                               const downloadHref = fileUrl
@@ -1905,7 +1909,7 @@ export default function ChatDemoPage() {
               <div className="mt-2 text-center text-[10px] text-slate-400 font-medium flex items-center justify-center gap-1.5">
                 <Shield className="w-3 h-3 text-slate-400" />
                 <span>
-                  256-bit SSL Encrypted • Official ${activeBrand.name} Admissions Desk
+                  {`256-bit SSL Encrypted • Official ${activeBrand.name} Admissions Desk`}
                 </span>
               </div>
             </div>
@@ -1923,7 +1927,7 @@ export default function ChatDemoPage() {
               </div>
               <h3 className="font-extrabold text-slate-900 text-base">Rate Your Consultation</h3>
               <p className="text-xs text-slate-500">
-                How was your experience with the ${activeBrand.name} publishing desk today?
+                {`How was your experience with the ${activeBrand.name} publishing desk today?`}
               </p>
             </div>
 

@@ -292,6 +292,19 @@ export default function EmployeesPage() {
             <option value="sales_rep">Sales Rep</option>
             <option value="marketer">Marketer</option>
           </select>
+
+          {brands.length > 0 && (
+            <select
+              value={brandFilter}
+              onChange={e => setBrandFilter(e.target.value)}
+              className="py-1.5 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition cursor-pointer"
+            >
+              <option value="all">All Brands</option>
+              {brands.map(b => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 

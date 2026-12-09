@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand } from "@/lib/accessControl";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -13,11 +14,20 @@ export async function PATCH(
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role !== "owner" && sessionUser.role !== "sales_lead") {
+      return NextResponse.json(
+        { success: false, error: "Only Agency Owners or Team Leads can update payment status." },
+        { status: 403 }
+      );
+    }
 
     const { id } = await params;
     const existing = await prisma.paymentLinkRecord.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ success: false, error: "Payment link not found" }, { status: 404 });
+    }
+    if (!(await canAccessBrand(sessionUser, existing.brandId, true))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
     }
 
     const body = await request.json();

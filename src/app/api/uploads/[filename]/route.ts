@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import { readUploadedObject } from "@/lib/objectStorage";
 import { getSessionUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 
 const MIME_TYPES: Record<string, string> = {
   pdf: "application/pdf",
@@ -36,9 +38,27 @@ export async function GET(
     }
 
     const url = new URL(request.url);
-    const tenantQuery = url.searchParams.get("tenant");
+    const visitorId = url.searchParams.get("visitorId")?.trim() || "";
     const sessionUser = await getSessionUser().catch(() => null);
-    const effectiveTenantId = tenantQuery || sessionUser?.tenantId || null;
+
+    let effectiveTenantId: string | null = null;
+    if (sessionUser) {
+      effectiveTenantId = sessionUser.tenantId || "omni-tenant-01";
+    } else if (visitorId) {
+      const resolved = await withResolvedTenant(request, async (tId) => {
+        const visitor = await prisma.liveVisitor.findUnique({
+          where: { id: visitorId },
+          select: { id: true },
+        });
+        return visitor ? tId : null;
+      }).catch(() => null);
+      if (!resolved) {
+        return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+      }
+      effectiveTenantId = resolved;
+    } else {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
 
     const data = await readUploadedObject({
       tenantId: effectiveTenantId,
@@ -48,7 +68,8 @@ export async function GET(
     const ext = path.extname(safeName).replace(".", "").toLowerCase();
     const contentType = MIME_TYPES[ext] || "application/octet-stream";
 
-    const forceDownload = url.searchParams.get("download") === "1";
+    const isSvg = ext === "svg";
+    const forceDownload = isSvg || url.searchParams.get("download") === "1";
     const downloadName = url.searchParams.get("name")?.trim() || safeName.replace(/^\d+-/, "");
     const safeDispositionName = downloadName.replace(/["\r\n]/g, "_");
 
@@ -57,7 +78,9 @@ export async function GET(
       headers: {
         "Content-Type": contentType,
         "Content-Disposition": `${forceDownload ? "attachment" : "inline"}; filename="${safeDispositionName}"`,
-        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        ...(isSvg ? { "Content-Security-Policy": "sandbox" } : {}),
+        "Cache-Control": "private, max-age=3600",
       },
     });
   } catch {

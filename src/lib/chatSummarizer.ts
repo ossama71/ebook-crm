@@ -363,12 +363,15 @@ export async function syncChatSummariesToLeadInteractionsForLead(lead: {
   }
 }
 
-let lastGlobalChatSummarySyncMs = 0;
+const lastGlobalChatSummarySyncByTenant = new Map<string, number>();
 
 export async function syncAllPendingChatSummaryInteractions(force = false) {
+  const { getCurrentTenantId } = await import("@/lib/tenantContext");
+  const tenantKey = getCurrentTenantId() || "omni-tenant-01";
   const now = Date.now();
-  if (!force && now - lastGlobalChatSummarySyncMs < 12_000) return;
-  lastGlobalChatSummarySyncMs = now;
+  const lastSync = lastGlobalChatSummarySyncByTenant.get(tenantKey) || 0;
+  if (!force && now - lastSync < 12_000) return;
+  lastGlobalChatSummarySyncByTenant.set(tenantKey, now);
 
   try {
     const unlinked = await prisma.chatSummary.findMany({

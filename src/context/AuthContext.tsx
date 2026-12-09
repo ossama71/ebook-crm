@@ -11,6 +11,7 @@ import React, {
 import { StaffUser, UserRole, BrandInfo, BrandPersona } from "@/types/auth";
 import { useToast } from "@/context/ToastContext";
 import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
+import { clearStoredNegotiationLeads, setLeadStorageTenant } from "@/utils/leadStorage";
 
 interface AuthContextType {
   currentUser: StaffUser | null;
@@ -123,7 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const [isAuthLoaded, setIsAuthLoaded] = useState(false);
   const [brands, setBrands] = useState<BrandInfo[]>([]);
-  const [agencyName, setAgencyName] = useState<string>("OmniPublish Holdings LLC");
+  const [agencyName, setAgencyName] = useState<string>("PublishFlow Workspace");
   const [isMainSidebarCollapsed, setIsMainSidebarCollapsedState] = useState(false);
   const toast = useToast();
 
@@ -199,7 +200,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             // ignore optional persona load failure
           }
           const fullUser = { ...meData.user, brandPersonas: personas };
+          setLeadStorageTenant(fullUser.tenantId);
           setCurrentUser(fullUser);
+          if (meData.user.agencyName) {
+            setAgencyName(meData.user.agencyName);
+            try {
+              localStorage.setItem(`publishflow_agency_${fullUser.tenantId || "default"}`, meData.user.agencyName);
+            } catch {}
+          }
           try {
             localStorage.setItem("omni_current_user", JSON.stringify(fullUser));
           } catch {
@@ -209,6 +217,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
       setCurrentUser(null);
+      clearStoredNegotiationLeads();
       try {
         localStorage.removeItem("omni_current_user");
       } catch {
@@ -225,19 +234,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     try {
       const savedUser = localStorage.getItem("omni_current_user");
-      if (savedUser && (savedUser.includes("ali@apexpublishers.com") || savedUser.includes("omnipublish.com") || savedUser.includes("usr-ali") || savedUser.includes("zain@") || savedUser.includes("bilal@"))) {
-        localStorage.removeItem("omni_current_user");
-        localStorage.removeItem("omni_staff_users");
-        localStorage.removeItem("omnipublish_negotiation_leads_v1");
-        setCurrentUser(null);
-        setUsers([]);
+      if (savedUser) {
+        const parsed = JSON.parse(savedUser);
+        if (parsed?.tenantId) setLeadStorageTenant(parsed.tenantId);
+        if (parsed?.agencyName) setAgencyName(parsed.agencyName);
       }
       const savedSidebar = localStorage.getItem("omni_sidebar_collapsed");
       if (savedSidebar !== null) {
         setIsMainSidebarCollapsedState(savedSidebar === "true");
       }
-      const savedAgency = localStorage.getItem("omni_agency_name");
-      if (savedAgency) setAgencyName(savedAgency);
     } catch {
       // ignore
     }
@@ -381,6 +386,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = async () => {
     setCurrentUser(null);
     setUsers([]);
+    setBrands([]);
+    setAgencyName("PublishFlow Workspace");
+    clearStoredNegotiationLeads();
     try {
       localStorage.removeItem("omni_current_user");
       localStorage.removeItem("omni_staff_users");
@@ -602,8 +610,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Role-Based Access Control tab visibility check
   const canAccessTab = (tabPath: string): boolean => {
     if (!currentUser) {
-      // While checking authentication on client, allow standard operational tabs so nav never vanishes/collapses
-      return tabPath !== "/dashboard/employees";
+      return false;
     }
     const role = currentUser.role;
 

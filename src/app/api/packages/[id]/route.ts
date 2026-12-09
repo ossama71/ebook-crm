@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { safeJsonParse } from "@/lib/accessControl";
 import { sanitizePackageItems, sumPackageItems } from "@/types/packages";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -13,6 +14,12 @@ export async function PATCH(
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Agency Owner can edit packages." },
+        { status: 403 }
+      );
+    }
 
     const { id } = await params;
     const existing = await prisma.salesPackage.findUnique({ where: { id } });
@@ -24,7 +31,7 @@ export async function PATCH(
     const nextItems =
       body.items !== undefined
         ? sanitizePackageItems(body.items)
-        : sanitizePackageItems(JSON.parse(existing.itemsJson || "[]"));
+        : sanitizePackageItems(safeJsonParse<any[]>(existing.itemsJson, []));
 
     if (nextItems.length === 0) {
       return NextResponse.json(

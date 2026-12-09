@@ -1,32 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessVisitor, safeJsonParse } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { summarizeAndSaveVisitorChat } from "@/lib/chatSummarizer";
 import { createOrUpdateNotification, notifyLeadEntertained } from "@/lib/notifications";
 import { apiErrorResponse } from "@/lib/apiError";
 
 async function hasVisitorBrandAccess(
-  sessionUser: { id: string; role: string },
-  visitorBrandId: string | null | undefined
+  sessionUser: { id: string; role: string; assignedBrandId?: string | null; assignedBrandIds?: string | null; leadAssignedBrandIds?: string | null },
+  visitorBrandId: string | null | undefined,
+  assignedRepId?: string | null
 ): Promise<boolean> {
-  if (sessionUser.role === "owner") return true;
-  if (!visitorBrandId) return false;
-  const user = await prisma.user.findUnique({
-    where: { id: sessionUser.id },
-    select: { assignedBrandIds: true, assignedBrandId: true },
-  });
-  const allowedBrandIds: string[] = [];
-  if (user?.assignedBrandIds) {
-    try {
-      const list = JSON.parse(user.assignedBrandIds);
-      if (Array.isArray(list)) allowedBrandIds.push(...list);
-    } catch {}
-  }
-  if (user?.assignedBrandId && !allowedBrandIds.includes(user.assignedBrandId)) {
-    allowedBrandIds.push(user.assignedBrandId);
-  }
-  return allowedBrandIds.includes(visitorBrandId);
+  return canAccessVisitor(sessionUser, { brandId: visitorBrandId, assignedRepId });
 }
 
 export async function GET(
@@ -229,7 +215,7 @@ export async function GET(
         senderName: m.senderName,
         content: m.content,
         timestamp: m.createdAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        fileAttachment: m.fileAttachmentJson ? JSON.parse(m.fileAttachmentJson) : undefined,
+        fileAttachment: m.fileAttachmentJson ? safeJsonParse(m.fileAttachmentJson, undefined) : undefined,
       })),
     };
 
@@ -376,44 +362,61 @@ export async function PATCH(
       });
     }
 
-    // Action 1: Claim Inbound Chat
+    // Action 1: Claim Inbound Chat (atomic conditional update for non-owners to prevent double-claim races)
     if (action === "claim") {
-      // Guard: If chat is already assigned to another closer, forbid snatching
-      if (
-        visitor.assignedRepId &&
-        visitor.assignedRepId !== sessionUser.id &&
-        sessionUser.role !== "owner"
-      ) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: `This conversation is already claimed by ${visitor.assignedRepName || "another closer"}. It must be released to the floor queue before another rep can claim it.`,
+      if (sessionUser.role !== "owner") {
+        const claimRes = await prisma.liveVisitor.updateMany({
+          where: {
+            id,
+            OR: [{ assignedRepId: null }, { assignedRepId: sessionUser.id }],
           },
-          { status: 400 }
-        );
+          data: {
+            assignedRepId: sessionUser.id,
+            assignedRepName: personaName,
+            status: "active_chat",
+            joinedRepsJson: null,
+            entertainedAt: new Date(),
+            entertainedBy: personaName,
+            entertainedById: sessionUser.id,
+          },
+        });
+        if (claimRes.count === 0) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `This conversation is already claimed by ${visitor.assignedRepName || "another closer"}. It must be released to the floor queue before another rep can claim it.`,
+            },
+            { status: 409 }
+          );
+        }
+      } else {
+        await prisma.liveVisitor.update({
+          where: { id },
+          data: {
+            assignedRepId: sessionUser.id,
+            assignedRepName: personaName,
+            status: "active_chat",
+            joinedRepsJson: null,
+            entertainedAt: new Date(),
+            entertainedBy: personaName,
+            entertainedById: sessionUser.id,
+          },
+        });
       }
 
-      // Update visitor status and assign to current user
-      const updatedVisitor = await prisma.liveVisitor.update({
-        where: { id },
-        data: {
-          assignedRepId: sessionUser.id,
-          assignedRepName: personaName,
-          status: "active_chat",
-          joinedRepsJson: null,
-          entertainedAt: new Date(),
-          entertainedBy: personaName,
-          entertainedById: sessionUser.id,
-        },
-      });
+      const updatedVisitor = await prisma.liveVisitor.findUnique({ where: { id } });
+      if (!updatedVisitor) {
+        return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
+      }
 
-      // Synchronize lead ownership to the claiming rep
+      // Synchronize lead ownership to the claiming rep (scoped by brandId)
       let assignedLead = null;
       try {
         let leadToAssign = visitor.leadId
           ? await prisma.lead.findUnique({ where: { id: visitor.leadId } })
           : await prisma.lead.findFirst({
               where: {
+                ...(visitor.brandId ? { brandId: visitor.brandId } : {}),
                 OR: [
                   { visitorId: id },
                   ...(visitor.email ? [{ emailAddress: visitor.email }] : []),
@@ -432,11 +435,12 @@ export async function PATCH(
             leadToAssign = await prisma.lead.create({
               data: {
                 visitorId: id,
+                brandId: visitor.brandId || null,
                 authorName: preData.name || visitor.authorName,
-                emailAddress: preData.email || visitor.email,
-                phoneNumber: preData.phone || visitor.phone,
+                emailAddress: preData.email || visitor.email || "",
+                phoneNumber: preData.phone || visitor.phone || "",
                 genre: preData.genre || "General Publishing",
-                brandName: visitor.brandName || "Default Brand",
+                brandName: visitor.brandName || "Publishing Desk",
                 closerId: sessionUser.id,
                 closerPersona: personaName,
                 routingDestination: "assigned",
@@ -603,6 +607,7 @@ export async function PATCH(
         } else if (visitor.email || visitor.phone) {
           const matchingLead = await prisma.lead.findFirst({
             where: {
+              ...(visitor.brandId ? { brandId: visitor.brandId } : {}),
               OR: [
                 ...(visitor.email ? [{ emailAddress: visitor.email }] : []),
                 ...(visitor.phone ? [{ phoneNumber: visitor.phone }] : []),
@@ -970,8 +975,20 @@ export async function PATCH(
         const leadToSync = visitor.leadId
           ? await prisma.lead.findUnique({ where: { id: visitor.leadId } })
           : (visitor.email
-              ? await prisma.lead.findFirst({ where: { emailAddress: visitor.email } })
-              : (visitor.phone ? await prisma.lead.findFirst({ where: { phoneNumber: visitor.phone } }) : null));
+              ? await prisma.lead.findFirst({
+                  where: {
+                    ...(visitor.brandId ? { brandId: visitor.brandId } : {}),
+                    emailAddress: visitor.email,
+                  },
+                })
+              : (visitor.phone
+                  ? await prisma.lead.findFirst({
+                      where: {
+                        ...(visitor.brandId ? { brandId: visitor.brandId } : {}),
+                        phoneNumber: visitor.phone,
+                      },
+                    })
+                  : null));
 
         if (leadToSync) {
           let targetStage: string | undefined = undefined;

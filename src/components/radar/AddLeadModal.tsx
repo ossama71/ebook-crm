@@ -198,14 +198,7 @@ export function AddLeadModal({
 
   const availableUsers = (Array.isArray(users) && users.length > 0)
     ? users.filter(u => u && u.id)
-    : [
-        { id: "owner-1", realFullName: "Ali Khan", westernPersonaName: "Ali Khan", role: "owner" },
-        { id: "lead-1", realFullName: "David Miller", westernPersonaName: "David Miller", role: "sales_lead" },
-        { id: "rep-1", realFullName: "Mark Davis", westernPersonaName: "Mark Davis", role: "sales_rep" },
-        { id: "rep-2", realFullName: "Sarah Jenkins", westernPersonaName: "Sarah Jenkins", role: "sales_rep" },
-        { id: "rep-3", realFullName: "Hamza Tariq", westernPersonaName: "Hamza Tariq", role: "sales_rep" },
-        { id: "rep-4", realFullName: "Zain Malik", westernPersonaName: "Zain Malik", role: "sales_rep" },
-      ];
+    : [];
 
   const lastInitializedKeyRef = useRef<string | null>(null);
 

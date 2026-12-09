@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { getCurrentTenantId } from "@/lib/tenantContext";
 import { formatRepWithRealName } from "@/utils/repDisplay";
 
 interface CachedUserEntry {
@@ -12,13 +13,14 @@ interface CachedUserEntry {
   }[];
 }
 
-let cachedUsers: CachedUserEntry[] | null = null;
-let cacheExpiry = 0;
+const cachedUsersByTenant = new Map<string, { users: CachedUserEntry[]; expiry: number }>();
 
 async function getStaffLookup(): Promise<CachedUserEntry[]> {
+  const tenantKey = getCurrentTenantId() || "omni-tenant-01";
   const now = Date.now();
-  if (cachedUsers && now < cacheExpiry) {
-    return cachedUsers;
+  const cached = cachedUsersByTenant.get(tenantKey);
+  if (cached && now < cached.expiry) {
+    return cached.users;
   }
   try {
     const users = await prisma.user.findMany({
@@ -35,11 +37,10 @@ async function getStaffLookup(): Promise<CachedUserEntry[]> {
         },
       },
     });
-    cachedUsers = users;
-    cacheExpiry = now + 5000;
+    cachedUsersByTenant.set(tenantKey, { users, expiry: now + 5000 });
     return users;
   } catch {
-    return cachedUsers || [];
+    return cached?.users || [];
   }
 }
 

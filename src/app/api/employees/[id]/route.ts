@@ -157,6 +157,7 @@ export async function PATCH(
         },
       });
 
+      invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
       return NextResponse.json({ success: true, user: updated });
     }
 
@@ -271,7 +272,14 @@ export async function PATCH(
       });
     }
 
-    // Action 8: General Info / Targets Edit
+    // Action 8: General Info / Targets Edit (Owner only)
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Agency Owner can modify staff roles, targets, or status." },
+        { status: 403 }
+      );
+    }
+
     let validPrimaryBrandId: string | null | undefined = undefined;
     let validBrandIds: string[] | undefined = undefined;
 

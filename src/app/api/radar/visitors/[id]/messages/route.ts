@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessVisitor, safeJsonParse } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { notifyLeadEntertained } from "@/lib/notifications";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -16,6 +17,17 @@ export async function GET(
     }
 
     const { id } = await params;
+    const visitor = await prisma.liveVisitor.findUnique({
+      where: { id },
+      select: { id: true, brandId: true, assignedRepId: true },
+    });
+    if (!visitor) {
+      return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
+    }
+    if (!(await canAccessVisitor(sessionUser, visitor))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Access denied" }, { status: 403 });
+    }
+
     const messages = await prisma.chatMessage.findMany({
       where: {
         visitorId: id,
@@ -104,6 +116,9 @@ export async function POST(
     if (!visitor) {
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
     }
+    if (!(await canAccessVisitor(sessionUser, visitor))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
 
     let body: any = {};
     try {
@@ -124,13 +139,17 @@ export async function POST(
       );
     }
 
-    let finalSenderType = senderType;
+    if (senderType === "author") {
+      return NextResponse.json(
+        { success: false, error: "Staff cannot spoof visitor messages" },
+        { status: 403 }
+      );
+    }
+
+    let finalSenderType = senderType === "file_attachment" ? "file_attachment" : "rep";
     let finalSenderName = sessionUser.realFullName;
 
-    if (senderType === "author") {
-      finalSenderType = "author";
-      finalSenderName = visitor.authorName;
-    } else {
+    {
       // 1. Guardrail: If conversation is recorded as a lead assigned to another rep, ensure caller is assigned rep or joined co-agent
       const isLeadRecorded = Boolean(visitor.leadId);
       if (visitor.assignedRepId && isLeadRecorded) {
@@ -282,7 +301,7 @@ export async function POST(
       senderName: newMsg.senderName,
       content: newMsg.content,
       timestamp: newMsg.createdAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      fileAttachment: newMsg.fileAttachmentJson ? JSON.parse(newMsg.fileAttachmentJson) : undefined,
+      fileAttachment: newMsg.fileAttachmentJson ? safeJsonParse(newMsg.fileAttachmentJson, undefined) : undefined,
     };
 
     // Instant WebSocket broadcast to visitor and floor before slower lead syncing

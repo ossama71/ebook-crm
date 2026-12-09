@@ -78,6 +78,11 @@ const DEFAULT_TEMPLATES = [
 
 export async function GET() {
   try {
+    const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+
     let templates = await prisma.dbEmailTemplate.findMany({
       orderBy: { createdAt: "asc" },
     });
@@ -99,6 +104,11 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
+    const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+
     const body = await request.json();
     const { category, title, description, subject, bodyHtml, defaultAttachmentsJson } = body;
 
@@ -129,6 +139,11 @@ export async function POST(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
+    const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+
     const body = await request.json();
     const { id, category, title, description, subject, bodyHtml, defaultAttachmentsJson } = body;
 

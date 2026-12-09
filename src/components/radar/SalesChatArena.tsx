@@ -469,7 +469,8 @@ export function SalesChatArena({
     (currentUser?.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment"
       ? currentUser.westernPersonaName
       : null) ||
-    (isOwner ? "Ali Khan" : isLead ? "David Miller" : currentUser?.realFullName || "Senior Closer");
+    currentUser?.realFullName ||
+    "Sales Specialist";
   const currentRepDisplay = formatRepFromStaffList(
     currentPersona,
     users,

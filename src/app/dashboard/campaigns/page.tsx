@@ -480,12 +480,14 @@ export default function CampaignsPage() {
     });
   };
 
+  const activeExecutionPool =
+    selectedLeadIds.size > 0
+      ? categoryLeads.filter((l) => selectedLeadIds.has(l.id))
+      : categoryLeads;
+
   // Campaign Execution handlers
   const handleExecuteCampaign = async (campaign: OutreachCampaignItem) => {
-    const targetPool =
-      selectedLeadIds.size > 0
-        ? categoryLeads.filter((l) => selectedLeadIds.has(l.id))
-        : categoryLeads;
+    const targetPool = activeExecutionPool;
 
     if (targetPool.length === 0) {
       toast.error(`Add or assign leads to "${activeCategoryName}" first.`);
@@ -1204,10 +1206,10 @@ export default function CampaignsPage() {
                               )}
                               <span>
                                 {camp.channel === "call"
-                                  ? `Open Power Dialer (${categoryLeads.length})`
+                                  ? `Open Power Dialer (${activeExecutionPool.length})`
                                   : camp.channel === "text"
-                                  ? `Run Text Queue (${categoryLeads.length})`
-                                  : `Run / Preview Emails (${categoryLeads.length})`}
+                                  ? `Run Text Queue (${activeExecutionPool.length})`
+                                  : `Run / Preview Emails (${activeExecutionPool.length})`}
                               </span>
                             </button>
 
@@ -1498,7 +1500,7 @@ export default function CampaignsPage() {
         isOpen={dialerState.isOpen}
         onClose={() => setDialerState({ isOpen: false, campaign: null, initialLeadId: null })}
         campaign={dialerState.campaign}
-        leads={categoryLeads}
+        leads={activeExecutionPool}
         initialLeadId={dialerState.initialLeadId}
         users={users}
         currentPersona={currentPersona}
@@ -1510,7 +1512,7 @@ export default function CampaignsPage() {
         isOpen={Boolean(smsRunnerCampaign)}
         onClose={() => setSmsRunnerCampaign(null)}
         campaign={smsRunnerCampaign}
-        leads={categoryLeads}
+        leads={activeExecutionPool}
         onExecuted={loadAllData}
       />
 
@@ -1519,7 +1521,7 @@ export default function CampaignsPage() {
         isOpen={Boolean(emailRunnerCampaign)}
         onClose={() => setEmailRunnerCampaign(null)}
         campaign={emailRunnerCampaign}
-        leads={categoryLeads}
+        leads={activeExecutionPool}
         onExecuted={loadAllData}
       />
 

@@ -6,6 +6,11 @@ import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(request: NextRequest) {
   try {
+    const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+
     let settings = await prisma.chatSettings.findUnique({
       where: { id: "global-chat-settings" },
     });
@@ -39,33 +44,12 @@ export async function GET(request: NextRequest) {
 
     for (const b of brands) {
       if (!configMap[b.id]) {
-        let prefix = "APX-";
-        let primary = b.primaryColor || "#4f46e5";
-        let secondary = "#3b82f6";
-        let header = "#0f172a";
-        let botGreeting = `Hello from ${b.name}! How can we assist with your manuscript today?`;
-
-        const lower = b.name.toLowerCase();
-        if (lower.includes("royal")) {
-          prefix = "ROY-";
-          primary = "#0284c7";
-          secondary = "#38bdf8";
-          header = "#0c4a6e";
-          botGreeting = "Welcome to Royal Ghostwriters! Looking for custom book writing or editing assistance?";
-        } else if (lower.includes("starlight")) {
-          prefix = "STL-";
-          primary = "#7c3aed";
-          secondary = "#a855f7";
-          header = "#2e1065";
-          botGreeting = "Greetings from Starlight Literary Agency! Ready to bring your book to life?";
-        } else if (lower.includes("apex")) {
-          prefix = "APX-";
-          primary = "#4f46e5";
-          secondary = "#3b82f6";
-          header = "#0f172a";
-        } else {
-          prefix = (b.name.slice(0, 3).toUpperCase()) + "-";
-        }
+        const cleanLetters = b.name.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+        const prefix = `${cleanLetters.slice(0, 3) || "PUB"}-`;
+        const primary = b.primaryColor || "#4f46e5";
+        const secondary = "#3b82f6";
+        const header = "#0f172a";
+        const botGreeting = `Hello from ${b.name}! How can we assist with your manuscript today?`;
 
         const newCfg = await prisma.brandChatConfig.create({
           data: {
@@ -276,6 +260,12 @@ export async function PUT(request: NextRequest) {
         customBookCoverStatuses: body.customBookCoverStatuses !== undefined ? body.customBookCoverStatuses : undefined,
         customPurchaseIntentOptions: body.customPurchaseIntentOptions !== undefined ? body.customPurchaseIntentOptions : undefined,
         customPipelineStages: body.customPipelineStages !== undefined ? body.customPipelineStages : undefined,
+        crmSettingsJson:
+          body.crmSettingsJson !== undefined
+            ? typeof body.crmSettingsJson === "string"
+              ? body.crmSettingsJson
+              : JSON.stringify(body.crmSettingsJson)
+            : undefined,
       },
       create: {
         id: "global-chat-settings",

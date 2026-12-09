@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 
 // 1x1 transparent GIF bytes
 const PIXEL_GIF = Buffer.from(
@@ -14,24 +15,26 @@ export async function GET(request: NextRequest) {
 
   if (logId && cid && lid) {
     try {
-      const log = await prisma.campaignExecutionLog.findUnique({ where: { id: logId } });
-      if (log && !log.openedAt) {
-        await prisma.campaignExecutionLog.update({
-          where: { id: log.id },
-          data: { openedAt: new Date() },
-        });
-        await prisma.leadLifecycleEvent.create({
-          data: {
-            leadId: lid,
-            eventType: "email_opened",
-            channel: "Email",
-            title: "Email Opened by Prospect",
-            outcome: "Open Pixel Triggered",
-            actorName: "System Tracker",
-            occurredAt: new Date(),
-          },
-        });
-      }
+      await withResolvedTenant(request, async () => {
+        const log = await prisma.campaignExecutionLog.findUnique({ where: { id: logId } });
+        if (log && !log.openedAt) {
+          await prisma.campaignExecutionLog.update({
+            where: { id: log.id },
+            data: { openedAt: new Date() },
+          });
+          await prisma.leadLifecycleEvent.create({
+            data: {
+              leadId: lid,
+              eventType: "email_opened",
+              channel: "Email",
+              title: "Email Opened by Prospect",
+              outcome: "Open Pixel Triggered",
+              actorName: "System Tracker",
+              occurredAt: new Date(),
+            },
+          });
+        }
+      });
     } catch {
       // Never break image response
     }

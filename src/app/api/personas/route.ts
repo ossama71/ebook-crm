@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { safeParseStringArray } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(req: NextRequest) {
@@ -54,7 +55,7 @@ export async function GET(req: NextRequest) {
         orderBy: { name: "asc" },
       });
     } else {
-      const assignedIds: string[] = dbUser.assignedBrandIds ? JSON.parse(dbUser.assignedBrandIds) : [];
+      const assignedIds = safeParseStringArray(dbUser.assignedBrandIds);
       if (dbUser.assignedBrandId && !assignedIds.includes(dbUser.assignedBrandId)) {
         assignedIds.push(dbUser.assignedBrandId);
       }
@@ -128,7 +129,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (dbUser.role !== "owner") {
-      const assignedIds: string[] = dbUser.assignedBrandIds ? JSON.parse(dbUser.assignedBrandIds) : [];
+      const assignedIds = safeParseStringArray(dbUser.assignedBrandIds);
       if (dbUser.assignedBrandId && !assignedIds.includes(dbUser.assignedBrandId)) {
         assignedIds.push(dbUser.assignedBrandId);
       }

@@ -6,6 +6,8 @@ import { wsHub } from "@/lib/realtime/wsHub";
 import { parseGenres } from "@/lib/taxonomies";
 import { resolveLeadIanaTimeZone } from "@/utils/timezoneWindow";
 import { withResolvedTenant } from "@/lib/tenantRequest";
+import { getCurrentTenantId } from "@/lib/tenantContext";
+import { sendEmail } from "@/lib/email";
 import {
   cancelPendingVisitorLeaveSummary,
   scheduleVisitorLeaveSummary,
@@ -135,13 +137,35 @@ interface FallbackMessage {
   fileAttachmentJson?: string;
 }
 
-const fallbackVisitors = new Map<string, FallbackVisitor>();
+const fallbackVisitorsByTenant = new Map<string, Map<string, FallbackVisitor>>();
+function getTenantFallbackVisitors(): Map<string, FallbackVisitor> {
+  const key = getCurrentTenantId() || "omni-tenant-01";
+  let map = fallbackVisitorsByTenant.get(key);
+  if (!map) {
+    map = new Map<string, FallbackVisitor>();
+    fallbackVisitorsByTenant.set(key, map);
+  }
+  return map;
+}
+const fallbackVisitors = {
+  get(id: string) {
+    return getTenantFallbackVisitors().get(id);
+  },
+  has(id: string) {
+    return getTenantFallbackVisitors().has(id);
+  },
+  set(id: string, val: FallbackVisitor) {
+    return getTenantFallbackVisitors().set(id, val);
+  },
+};
 
-let cachedPublicChatSettings: { data: any; expiry: number } | null = null;
+const cachedPublicChatSettingsByTenant = new Map<string, { data: any; expiry: number }>();
 async function getChatSettingsSafely(): Promise<any> {
+  const tenantKey = getCurrentTenantId() || "omni-tenant-01";
   const now = Date.now();
-  if (cachedPublicChatSettings && cachedPublicChatSettings.expiry > now) {
-    return cachedPublicChatSettings.data;
+  const cached = cachedPublicChatSettingsByTenant.get(tenantKey);
+  if (cached && cached.expiry > now) {
+    return cached.data;
   }
   try {
     let settings = await prisma.chatSettings.findUnique({
@@ -155,7 +179,7 @@ async function getChatSettingsSafely(): Promise<any> {
       } catch {}
     }
     const finalSettings = settings || DEFAULT_SETTINGS;
-    cachedPublicChatSettings = { data: finalSettings, expiry: now + 15000 };
+    cachedPublicChatSettingsByTenant.set(tenantKey, { data: finalSettings, expiry: now + 15000 });
     return finalSettings;
   } catch {
     return DEFAULT_SETTINGS;
@@ -164,7 +188,8 @@ async function getChatSettingsSafely(): Promise<any> {
 
 const cachedBrandsMap = new Map<string, { data: any; expiry: number }>();
 async function getBrandSafely(brandId?: string | null): Promise<any> {
-  const cacheKey = brandId || "__default__";
+  const tenantKey = getCurrentTenantId() || "omni-tenant-01";
+  const cacheKey = `${tenantKey}:${brandId || "__default__"}`;
   const now = Date.now();
   const cached = cachedBrandsMap.get(cacheKey);
   if (cached && cached.expiry > now) {
@@ -245,13 +270,10 @@ function generateBrandReferenceNumber(brand: any, brandConfig: any, fallbackDigi
   let prefix = brandConfig?.referencePrefix;
   if (!prefix) {
     if (brand?.name) {
-      const lower = brand.name.toLowerCase();
-      if (lower.includes("royal")) prefix = "ROY-";
-      else if (lower.includes("starlight")) prefix = "STL-";
-      else if (lower.includes("apex")) prefix = "APX-";
-      else prefix = brand.name.slice(0, 3).toUpperCase() + "-";
+      const cleanCode = brand.name.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+      prefix = `${cleanCode.slice(0, 3) || "PUB"}-`;
     } else {
-      prefix = "APX-";
+      prefix = "PUB-";
     }
   }
   const digits = brandConfig?.referenceDigits || fallbackDigits || 5;
@@ -387,12 +409,8 @@ function resolveClientGeoAndIsp(request: NextRequest, settings: any) {
 }
 
 function generateReferenceNumber(brandName: string, prefixTemplate: string, digits: number): string {
-  let brandCode = "APX";
-  const lower = (brandName || "").toLowerCase();
-  if (lower.includes("royal")) brandCode = "ROY";
-  else if (lower.includes("starlight")) brandCode = "STL";
-  else if (lower.includes("apex")) brandCode = "APX";
-  else if (brandName && brandName.length >= 3) brandCode = brandName.slice(0, 3).toUpperCase();
+  const cleanCode = (brandName || "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+  const brandCode = cleanCode.slice(0, 3) || "PUB";
 
   const prefix = (prefixTemplate || "{BRAND}-").replace("{BRAND}", brandCode);
   const minNum = Math.pow(10, Math.max(3, digits - 1));
@@ -542,7 +560,7 @@ async function ensureOfficialLead({
         emailAddress: finalEmail || "",
         phoneNumber: finalPhone || "",
         brandId: brand?.id || visitor.brandId || null,
-        brandName: brand?.name || visitor.brandName || "Apex Ghostwriting",
+        brandName: brand?.name || visitor.brandName || "Publishing Desk",
         genre: genre || "General Non-Fiction",
         wordCount: 0,
         dealValue: 0.0,
@@ -1128,52 +1146,84 @@ export async function POST(request: NextRequest) {
       }, { headers: corsHeaders });
     }
 
-    // 5. ACTION: Email Transcript
+    // 5. ACTION: Email Transcript (real SMTP dispatch)
     if (action === "email_transcript") {
       if (!visitorId) {
         return NextResponse.json({ success: false, error: "visitorId required for email transcript" }, { status: 400, headers: corsHeaders });
       }
-      const targetEmail = email || "author@example.com";
-      try {
-        await prisma.liveVisitor.update({
-          where: { id: visitorId },
-          data: { transcriptEmailed: true, email: targetEmail },
-        });
-        await prisma.chatMessage.create({
-          data: {
-            visitorId,
-            senderType: "system",
-            senderName: "Transcript Dispatcher",
-            content: `Chat transcript successfully dispatched to ${targetEmail}.`,
-          },
-        });
-      } catch {
-        const fb = fallbackVisitors.get(visitorId);
-        if (fb) {
-          fb.transcriptEmailed = true;
-          fb.chatMessages.push({
-            id: `msg-${Date.now()}`,
-            visitorId,
-            senderType: "system",
-            senderName: "Transcript Dispatcher",
-            content: `Chat transcript successfully dispatched to ${targetEmail}.`,
-            createdAt: new Date(),
-          });
-        }
+      const targetEmail = typeof email === "string" ? email.trim() : "";
+      if (!targetEmail || !targetEmail.includes("@")) {
+        return NextResponse.json({ success: false, error: "Valid email address is required" }, { status: 400, headers: corsHeaders });
       }
+
+      const vRec = await prisma.liveVisitor.findUnique({
+        where: { id: visitorId },
+        include: {
+          chatMessages: {
+            where: { isWhisper: false },
+            orderBy: { createdAt: "asc" },
+          },
+        },
+      });
+      if (!vRec) {
+        return NextResponse.json({ success: false, error: "Conversation not found" }, { status: 404, headers: corsHeaders });
+      }
+
+      const transcriptRows = vRec.chatMessages
+        .map((m) => {
+          const time = new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          const safeSender = String(m.senderName || "Participant").replace(/[<>&]/g, "");
+          const safeBody = String(m.content || "").replace(/[<>&]/g, "").replace(/\n/g, "<br/>");
+          return `<div style="margin-bottom:8px;"><strong>[${time}] ${safeSender}:</strong> ${safeBody}</div>`;
+        })
+        .join("");
+
+      const dispatch = await sendEmail({
+        to: targetEmail,
+        recipientName: vRec.authorName || undefined,
+        subject: `Your Chat Transcript — ${vRec.brandName || "Support Desk"}`,
+        html: `<div style="font-family:Arial,sans-serif;font-size:13px;color:#0f172a;line-height:1.5;"><p>Hello ${String(vRec.authorName || "there").replace(/[<>&]/g, "")},</p><p>Here is a copy of your conversation transcript with <strong>${String(vRec.brandName || "Support Desk").replace(/[<>&]/g, "")}</strong>:</p><div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;">${transcriptRows || "<p>No messages recorded.</p>"}</div></div>`,
+        brandId: vRec.brandId || undefined,
+        brandName: vRec.brandName || undefined,
+      });
+
+      if (!dispatch.success) {
+        return NextResponse.json(
+          { success: false, error: dispatch.error || "Email transcript could not be sent right now." },
+          { status: 502, headers: corsHeaders }
+        );
+      }
+
+      await prisma.liveVisitor.update({
+        where: { id: visitorId },
+        data: { transcriptEmailed: true, email: vRec.email || targetEmail },
+      });
+      await prisma.chatMessage.create({
+        data: {
+          visitorId,
+          senderType: "system",
+          senderName: "Transcript Dispatcher",
+          content: `Chat transcript sent to ${targetEmail}.`,
+        },
+      });
 
       return NextResponse.json({ success: true, emailedTo: targetEmail }, { headers: corsHeaders });
     }
 
-    // 6. ACTION: Targeted Proactive Playbook Trigger Execution
+    // 6. ACTION: Targeted Proactive Playbook Trigger Execution (server-validated rule only)
     if (action === "playbook_trigger") {
-      const { ruleId, ruleName, actionMessage, personaTitle } = body;
-      if (!visitorId) {
-        return NextResponse.json({ success: false, error: "visitorId required for playbook trigger" }, { status: 400, headers: corsHeaders });
+      const { ruleId } = body;
+      if (!visitorId || !ruleId) {
+        return NextResponse.json({ success: false, error: "visitorId and ruleId required for playbook trigger" }, { status: 400, headers: corsHeaders });
       }
 
-      const repName = personaTitle || "Senior Acquisitions Editor";
-      const content = actionMessage || "Hi! Can I answer any questions about our publishing packages?";
+      const matchedRule = parsePlaybookTriggers(settings).find((r) => r.id === ruleId);
+      if (!matchedRule || !settings.enablePlaybookTriggers) {
+        return NextResponse.json({ success: false, error: "Invalid or disabled playbook rule" }, { status: 400, headers: corsHeaders });
+      }
+
+      const repName = matchedRule.actionPersonaTitle || "Acquisitions Specialist";
+      const content = matchedRule.actionMessage || "Hi! How can we help with your project today?";
 
       let repMsg: any = null;
       try {
@@ -1214,8 +1264,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         success: true,
         playbookTriggered: true,
-        ruleId,
-        ruleName,
+        ruleId: matchedRule.id,
+        ruleName: matchedRule.name,
         message: repMsg,
       }, { headers: corsHeaders });
     }
@@ -1391,7 +1441,7 @@ export async function POST(request: NextRequest) {
         visitor = await prisma.liveVisitor.create({
           data: {
             brandId: brand?.id || null,
-            brandName: brand?.name || "Apex Ghostwriting",
+            brandName: brand?.name || "Publishing Desk",
             authorName: finalAuthorName,
             leadId: matchedLead?.id || null,
             email: email?.trim() || null,
@@ -1427,7 +1477,7 @@ export async function POST(request: NextRequest) {
         visitor = {
           id: generatedId,
           brandId: brand?.id || null,
-          brandName: brand?.name || "Apex Ghostwriting",
+          brandName: brand?.name || "Publishing Desk",
           authorName: finalAuthorName,
           email: email?.trim() || null,
           phone: phone?.trim() || null,
@@ -1436,7 +1486,7 @@ export async function POST(request: NextRequest) {
           flagEmoji: geo.flagEmoji,
           localTimeZone: geo.timeZone,
           ispOrOrg: geo.isp,
-          referenceNumber: refNum || `#APX-${Math.floor(10000 + Math.random() * 89999)}`,
+          referenceNumber: refNum || `#PUB-${Math.floor(10000 + Math.random() * 89999)}`,
           currentUrl,
           currentSection,
           intentLevel: "hot",
@@ -1904,6 +1954,10 @@ export async function GET(request: NextRequest) {
         },
       });
 
+      if (visitor && brandIdParam && visitor.brandId && brand?.id && visitor.brandId !== brand.id) {
+        visitor = null;
+      }
+
       if (visitor) {
         cancelPendingVisitorLeaveSummary(visitorId);
         const wasOfflineOrClosed = !visitor.isOnline || visitor.status === "closed";
@@ -2109,6 +2163,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       {
         success: true,
+        tenantId: getCurrentTenantId() || "omni-tenant-01",
         isOffline: !isOnlineHours,
         repTyping,
         visitor: {

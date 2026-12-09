@@ -321,18 +321,21 @@ export async function syncEmailMessagesToInteractionsForLead(lead: {
   }
 }
 
-let lastGlobalEmailSyncMs = 0;
+const lastGlobalEmailSyncByTenant = new Map<string, number>();
 
 /**
  * Throttled background-safe pass syncing any sent/inbound EmailMessages
  * on EmailThreads linked to CRM Leads into LeadInteraction records.
  */
 export async function syncAllPendingEmailInteractions(force = false) {
+  const { getCurrentTenantId } = await import("@/lib/tenantContext");
+  const tenantKey = getCurrentTenantId() || "omni-tenant-01";
   const now = Date.now();
-  if (!force && now - lastGlobalEmailSyncMs < 12_000) {
+  const lastSync = lastGlobalEmailSyncByTenant.get(tenantKey) || 0;
+  if (!force && now - lastSync < 12_000) {
     return;
   }
-  lastGlobalEmailSyncMs = now;
+  lastGlobalEmailSyncByTenant.set(tenantKey, now);
 
   try {
     const recentThreads = await prisma.emailThread.findMany({

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { usePathname } from "next/navigation";
 import { LiveVisitor } from "@/types/radar";
 import { useAuth } from "@/context/AuthContext";
 import { useRealtime } from "@/context/RealtimeContext";
@@ -91,7 +92,11 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
     initAudioUnlock();
   }, []);
 
+  const pathname = usePathname();
+  const isDashboardActive = Boolean(currentUser?.id && pathname?.startsWith("/dashboard"));
+
   const fetchVisitors = useCallback(async () => {
+    if (!currentUser?.id || !pathname?.startsWith("/dashboard")) return;
     if (isFetchingRef.current) {
       pendingRefetchRef.current = true;
       return;
@@ -500,10 +505,12 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
         }
       }
     } catch {}
-  }, [currentUser]);
+  }, [currentUser, pathname]);
 
-  // Global lightweight safety background sync every 30s (real-time pushes handle instant updates)
+  // Global lightweight safety background sync every 30s (only when authenticated inside /dashboard)
   useEffect(() => {
+    if (!isDashboardActive) return;
+
     fetchVisitors();
     refreshAppNotifications();
     const interval = setInterval(() => {
@@ -523,7 +530,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
       clearInterval(interval);
       window.removeEventListener("online", handleReconnect);
     };
-  }, [fetchVisitors, refreshAppNotifications]);
+  }, [isDashboardActive, fetchVisitors, refreshAppNotifications]);
 
   // Compute live section badges
   const myChatsUnreadCount = visitors.reduce((sum, v) => {

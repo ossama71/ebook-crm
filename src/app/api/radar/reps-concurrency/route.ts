@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
 
-let repsConcurrencyCache: { data: any; expiry: number } | null = null;
+const repsConcurrencyCache = new Map<string, { data: any; expiry: number }>();
 
 export async function GET(request: NextRequest) {
   try {
@@ -11,10 +11,12 @@ export async function GET(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    const tenantKey = sessionUser.tenantId || "omni-tenant-01";
 
     const now = Date.now();
-    if (repsConcurrencyCache && repsConcurrencyCache.expiry > now) {
-      return NextResponse.json(repsConcurrencyCache.data);
+    const cached = repsConcurrencyCache.get(tenantKey);
+    if (cached && cached.expiry > now) {
+      return NextResponse.json(cached.data);
     }
 
     // Touch current user's presence heartbeat (throttled to once every 30s to avoid DB write thrashing)
@@ -157,7 +159,7 @@ export async function GET(request: NextRequest) {
         notifySupervisorsOnly: settings?.notifySupervisorsOnly ?? false,
       },
     };
-    repsConcurrencyCache = { data: responsePayload, expiry: Date.now() + 3000 };
+    repsConcurrencyCache.set(tenantKey, { data: responsePayload, expiry: Date.now() + 3000 });
 
     return NextResponse.json(responsePayload);
   } catch (error) {

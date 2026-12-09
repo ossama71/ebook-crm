@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand } from "@/lib/accessControl";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -56,6 +57,9 @@ export async function POST(request: NextRequest) {
       brandName: brandName || null,
     });
     const effectiveBrandId = attribution.brandId || brandId || null;
+    if (!(await canAccessBrand(sessionUser, effectiveBrandId, true))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
     const effectiveBrandName = attribution.brandName || brandName || "Publishing Desk";
     const effectivePseudonym = attribution.pseudonym || sessionUser.realFullName;
 
@@ -84,7 +88,7 @@ export async function POST(request: NextRequest) {
         personaAccount?.brandEmail ||
         brandAccount?.fromEmail ||
         settings.defaultFromEmail ||
-        "consulting@apexpublishers.com";
+        "";
       const replyTo =
         personaAccount?.brandEmail || brandAccount?.replyToEmail || fromEmail;
 

@@ -278,45 +278,42 @@ export default function FollowupsPage() {
     const isOverdueText = lowerStr.includes("overdue");
     const isTomorrowText = lowerStr.includes("tomorrow");
 
-    if (filter === "today") {
-      if (isTodayText) return true;
-    }
+    if (filter === "today" && isTodayText) return true;
+    if (filter === "overdue" && isOverdueText) return true;
 
-    if (filter === "overdue") {
-      if (isOverdueText) return true;
+    // Parse both ISO dates and formatted labels like "Dec 10 at 10:00 AM" or "Dec 10, 2026 at 10:00 AM"
+    const normalizedDateInput = rawDateStr
+      .replace(/\s+at\s+/i, " ")
+      .replace(/^(today|tomorrow)\s*/i, "")
+      .trim();
+    let parsed = new Date(rawDateStr);
+    if (isNaN(parsed.getTime()) && normalizedDateInput) {
+      parsed = new Date(`${normalizedDateInput}, ${now.getFullYear()}`);
+      if (isNaN(parsed.getTime())) {
+        parsed = new Date(normalizedDateInput);
+      }
     }
-
-    const parsed = new Date(rawDateStr);
     const isValidDate = !isNaN(parsed.getTime());
 
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+
     if (filter === "today") {
-      if (isValidDate) {
-        return parsed.toISOString().split("T")[0] === todayStr;
-      }
-      return false;
+      return isValidDate && parsed >= startOfToday && parsed <= endOfToday;
     }
 
     if (filter === "overdue") {
-      if (isValidDate) {
-        return parsed.getTime() < now.getTime() && parsed.toISOString().split("T")[0] !== todayStr;
-      }
-      return false;
+      return isValidDate && parsed < startOfToday;
     }
 
     if (filter === "this_week") {
       if (isTodayText || isTomorrowText) return true;
-      if (isValidDate) {
-        return parsed >= startOfWeek && parsed <= endOfWeek;
-      }
-      return false;
+      return isValidDate && parsed >= startOfWeek && parsed <= endOfWeek;
     }
 
     if (filter === "this_month") {
       if (isTodayText || isTomorrowText) return true;
-      if (isValidDate) {
-        return parsed >= startOfMonth && parsed <= endOfMonth;
-      }
-      return false;
+      return isValidDate && parsed >= startOfMonth && parsed <= endOfMonth;
     }
 
     return true;

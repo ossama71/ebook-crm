@@ -944,7 +944,7 @@ export default function EmailsPage() {
           fromEmail: activeComposePersona?.brandEmail || undefined,
           replyTo: activeComposePersona?.brandEmail || undefined,
           brandId: activeComposeBrand?.id,
-          brandName: activeComposeBrand?.name || brands[0]?.name || "Apex Ghostwriting",
+          brandName: activeComposeBrand?.name || brands[0]?.name || "Publishing Desk",
           attachments: composeAttachments,
           isDraft,
           scheduledFor:

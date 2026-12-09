@@ -32,7 +32,7 @@ export async function middleware(req: NextRequest) {
   // 2. Redirect away from login if already authenticated
   if (pathname === "/login") {
     if (isValid) {
-      return NextResponse.redirect(new URL("/dashboard/employees", req.url));
+      return NextResponse.redirect(new URL("/dashboard/radar", req.url));
     }
   }
 

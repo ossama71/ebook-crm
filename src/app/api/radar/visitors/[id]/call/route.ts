@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessVisitor } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { recordLeadInteraction, resolveStructuredAttribution } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -56,6 +57,9 @@ export async function POST(
     });
     if (!visitor) {
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
+    }
+    if (!(await canAccessVisitor(sessionUser, visitor))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
     }
 
     let repDisplay = callerPersona?.trim() || sessionUser.realFullName;

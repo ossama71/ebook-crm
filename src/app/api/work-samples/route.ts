@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { writeFile, mkdir } from "fs/promises";
-import path from "path";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
+import { deleteUploadedObject, saveUploadedObject } from "@/lib/objectStorage";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -95,18 +94,21 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
-        const uploadsDir = path.join(process.cwd(), "public", "uploads");
-        await mkdir(uploadsDir, { recursive: true });
         const safeBase = title.replace(/[^a-zA-Z0-9._-]/g, "_") || "WorkSample";
         const displayFileName = `${safeBase}.txt`;
         const uniqueDiskName = `${Date.now()}-${displayFileName}`;
         const buffer = Buffer.from(textContent, "utf-8");
-        await writeFile(path.join(uploadsDir, uniqueDiskName), buffer);
+        const stored = await saveUploadedObject({
+          tenantId: sessionUser.tenantId,
+          fileName: uniqueDiskName,
+          buffer,
+          contentType: "text/plain; charset=utf-8",
+        });
 
         fileName = displayFileName;
         fileSize = formatFileSize(buffer.byteLength);
         fileType = "txt";
-        fileUrl = `/api/uploads/${uniqueDiskName}`;
+        fileUrl = stored.url;
       }
 
       if (!fileUrl || !fileName) {
@@ -168,6 +170,12 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
     await prisma.workSample.delete({ where: { id } });
+    if (sample.fileUrl?.includes("/uploads/")) {
+      const diskName = sample.fileUrl.split("?")[0].split("/").pop();
+      if (diskName) {
+        await deleteUploadedObject({ tenantId: sessionUser.tenantId, fileName: diskName }).catch(() => {});
+      }
+    }
     return NextResponse.json({ success: true });
   } catch (error) {
     return apiErrorResponse(error, "API work-samples/route.ts", "Failed to delete");

@@ -1,42 +1,158 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@/context/AuthContext";
+import { safeParseResponseJson } from "@/lib/clientError";
 import {
   ShieldCheck,
-  Headphones,
-  FileCheck2,
-  Lock,
-  Sparkles,
-  Bell,
-  ArrowRight,
-  CheckCircle2,
-  Mic,
-  Clock,
-  Shield,
-  FileText,
   AlertTriangle,
-  Award,
+  Clock,
+  CheckCircle2,
+  Star,
+  ArrowRight,
+  Search,
+  RefreshCw,
 } from "lucide-react";
 
-export default function QualityAssurancePage() {
-  const [isSubscribed, setIsSubscribed] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+interface QaVisitor {
+  id: string;
+  authorName: string;
+  brandId?: string | null;
+  brandName?: string;
+  assignedRepName?: string | null;
+  firstResponseTimeSeconds?: number | null;
+  csatRating?: number | null;
+  dispositionTag?: string | null;
+  status?: string;
+  createdAt?: string;
+}
 
-  const handleNotifyToggle = () => {
-    setIsSubscribed(!isSubscribed);
-    setToastMessage(
-      !isSubscribed
-        ? "✓ You will be notified the moment the QA & Call Compliance module launches!"
-        : "Notification preferences updated."
-    );
-    setTimeout(() => setToastMessage(null), 3500);
-  };
+interface QaLead {
+  id: string;
+  authorName: string;
+  brandId?: string | null;
+  brandName?: string;
+  closerPersona?: string | null;
+  pipelineStage: string;
+  dealValue?: number | null;
+  emailAddress?: string;
+  phoneNumber?: string;
+  followupSlaDeadline?: string | null;
+  stepsHistory?: Array<{ id: string; status: string; scheduledAt: string; plannedAction?: string }>;
+}
+
+export default function QualityAssurancePage() {
+  const { brands } = useAuth();
+  const [visitors, setVisitors] = useState<QaVisitor[]>([]);
+  const [leads, setLeads] = useState<QaLead[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<"chats" | "deals" | "sla">("chats");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [brandFilter, setBrandFilter] = useState("all");
+
+  const loadQaData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [visRes, leadsRes] = await Promise.all([
+        fetch("/api/radar/visitors", { cache: "no-store" }),
+        fetch("/api/leads", { cache: "no-store" }),
+      ]);
+      const visData = await safeParseResponseJson(visRes);
+      const leadData = await safeParseResponseJson(leadsRes);
+      if (visRes.ok && Array.isArray(visData?.visitors)) setVisitors(visData.visitors);
+      if (leadsRes.ok && Array.isArray(leadData?.leads)) setLeads(leadData.leads);
+    } catch {
+      // handled gracefully with empty view
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadQaData();
+  }, [loadQaData]);
+
+  const matchesFilters = useCallback(
+    (item: { brandId?: string | null; brandName?: string; authorName?: string; rep?: string | null }) => {
+      if (brandFilter !== "all" && item.brandId !== brandFilter && item.brandName !== brandFilter) {
+        return false;
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const text = `${item.authorName || ""} ${item.brandName || ""} ${item.rep || ""}`.toLowerCase();
+        if (!text.includes(q)) return false;
+      }
+      return true;
+    },
+    [brandFilter, searchQuery]
+  );
+
+  const flaggedChats = useMemo(() => {
+    return visitors
+      .filter((v) =>
+        matchesFilters({
+          brandId: v.brandId,
+          brandName: v.brandName,
+          authorName: v.authorName,
+          rep: v.assignedRepName,
+        })
+      )
+      .filter(
+        (v) =>
+          (typeof v.csatRating === "number" && v.csatRating <= 3) ||
+          (typeof v.firstResponseTimeSeconds === "number" && v.firstResponseTimeSeconds > 60) ||
+          Boolean(v.dispositionTag)
+      );
+  }, [visitors, matchesFilters]);
+
+  const closedDealAudits = useMemo(() => {
+    return leads
+      .filter((l) => l.pipelineStage === "Closed-Won")
+      .filter((l) =>
+        matchesFilters({
+          brandId: l.brandId,
+          brandName: l.brandName,
+          authorName: l.authorName,
+          rep: l.closerPersona,
+        })
+      );
+  }, [leads, matchesFilters]);
+
+  const overdueSlaLeads = useMemo(() => {
+    const now = Date.now();
+    return leads
+      .filter((l) =>
+        matchesFilters({
+          brandId: l.brandId,
+          brandName: l.brandName,
+          authorName: l.authorName,
+          rep: l.closerPersona,
+        })
+      )
+      .filter((l) => {
+        const hasOverdueStep = (l.stepsHistory || []).some(
+          (s) => s.status === "scheduled" && new Date(s.scheduledAt).getTime() < now
+        );
+        const deadlinePassed = l.followupSlaDeadline
+          ? new Date(l.followupSlaDeadline).getTime() < now
+          : false;
+        return hasOverdueStep || deadlinePassed;
+      });
+  }, [leads, matchesFilters]);
+
+  const lowCsatCount = useMemo(
+    () => visitors.filter((v) => typeof v.csatRating === "number" && v.csatRating <= 2).length,
+    [visitors]
+  );
+  const slowFrtCount = useMemo(
+    () => visitors.filter((v) => typeof v.firstResponseTimeSeconds === "number" && v.firstResponseTimeSeconds > 60).length,
+    [visitors]
+  );
 
   return (
-    <div className="space-y-3 max-w-6xl mx-auto pb-8">
-      {/* 1. Sleek Header Bar (No Wasted Space) */}
-      <div className="flex items-center justify-between gap-3 pb-1 border-b border-slate-200/80">
+    <div className="space-y-4 max-w-6xl mx-auto pb-8">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200/80">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
             <ShieldCheck className="w-3.5 h-3.5" />
@@ -44,177 +160,252 @@ export default function QualityAssurancePage() {
           <h1 className="text-sm sm:text-base font-black text-slate-900 tracking-tight">
             Quality Assurance &amp; Compliance
           </h1>
-          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 flex items-center gap-1 shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-            <span>Coming Soon</span>
+          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+            Live Floor Audit
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={loadQaData}
+            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </button>
           <Link
             href="/dashboard/analytics"
-            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 shadow-2xs"
+            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5"
           >
-            <span>Floor Analytics</span>
+            <span>Analytics</span>
             <ArrowRight className="w-3 h-3 text-slate-400" />
           </Link>
         </div>
       </div>
 
-      {/* Toast Notice */}
-      {toastMessage && (
-        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center gap-2 shadow-xs animate-in fade-in duration-150">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-
-      {/* 2. Hero Coming Soon Showcase Card */}
-      <div className="relative rounded-3xl bg-linear-to-br from-slate-900 via-indigo-950 to-slate-900 p-8 md:p-12 text-white overflow-hidden shadow-xl border border-slate-800">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 left-1/3 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
-
-        <div className="relative z-10 max-w-2xl space-y-4">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 text-xs font-extrabold uppercase tracking-wider">
-            <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Scheduled for Release: v2.5 Module</span>
+      {/* Live Audit KPI Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+            <span>Low CSAT Alerts</span>
+            <Star className="w-4 h-4 text-amber-500" />
           </div>
+          <div className="text-2xl font-black text-slate-900 mt-1">{lowCsatCount}</div>
+          <span className="text-[10px] text-slate-500">Chats rated 2 stars or lower</span>
+        </div>
 
-          <h2 className="text-2xl md:text-3xl font-black text-white tracking-tight leading-tight">
-            Floor Call Auditing &amp; Pitch Compliance Center
-          </h2>
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+            <span>Slow FRT (&gt;60s)</span>
+            <Clock className="w-4 h-4 text-rose-500" />
+          </div>
+          <div className="text-2xl font-black text-slate-900 mt-1">{slowFrtCount}</div>
+          <span className="text-[10px] text-slate-500">Conversations exceeding 60s response</span>
+        </div>
 
-          <p className="text-xs md:text-sm text-slate-300 leading-relaxed font-normal">
-            We are actively assembling the full Quality Assurance suite tailored for offshore book publishing sales floors.
-            Every voice DID pitch call, email drip, and contract generation will undergo automated and manual quality checks
-            to protect brand integrity and maximize close rates.
-          </p>
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+            <span>Overdue Follow-ups</span>
+            <AlertTriangle className="w-4 h-4 text-amber-600" />
+          </div>
+          <div className="text-2xl font-black text-slate-900 mt-1">{overdueSlaLeads.length}</div>
+          <span className="text-[10px] text-slate-500">Scheduled steps past due</span>
+        </div>
 
-          <div className="pt-2 flex flex-wrap items-center gap-3">
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+            <span>Closed-Won Audits</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-2xl font-black text-slate-900 mt-1">{closedDealAudits.length}</div>
+          <span className="text-[10px] text-slate-500">Won deals ready for compliance check</span>
+        </div>
+      </div>
+
+      {/* Filters & Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200">
+        <div className="flex items-center gap-1.5">
+          {[
+            { id: "chats", label: `Chat FRT & CSAT (${flaggedChats.length})` },
+            { id: "deals", label: `Closed Deal Audits (${closedDealAudits.length})` },
+            { id: "sla", label: `Overdue SLAs (${overdueSlaLeads.length})` },
+          ].map((tab) => (
             <button
+              key={tab.id}
               type="button"
-              onClick={handleNotifyToggle}
-              className={`px-4 py-2.5 rounded-xl font-extrabold text-xs transition cursor-pointer flex items-center gap-2 shadow-md ${
-                isSubscribed
-                  ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/30"
-                  : "bg-indigo-600 hover:bg-indigo-700 text-white shadow-indigo-600/30"
+              onClick={() => setActiveTab(tab.id as any)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                activeTab === tab.id
+                  ? "bg-indigo-600 text-white shadow-2xs"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               }`}
             >
-              <Bell className="w-4 h-4" />
-              <span>{isSubscribed ? "✓ Subscribed to QA Release" : "Notify Me Upon Launch"}</span>
+              {tab.label}
             </button>
+          ))}
+        </div>
 
-            <Link
-              href="/dashboard/settings"
-              className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs border border-white/20 transition flex items-center gap-1.5"
+        <div className="flex items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search author or rep..."
+              className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          {brands.length > 0 && (
+            <select
+              value={brandFilter}
+              onChange={(e) => setBrandFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold outline-none bg-white"
             >
-              <span>Manage Brand Guardrails</span>
-            </Link>
-          </div>
+              <option value="all">All Brands</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 
-      {/* 3. Planned QA Pillars Grid */}
-      <div className="space-y-3">
-        <div>
-          <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-            What&apos;s Included in the QA Module
-          </h3>
-        </div>
+      {/* Active Audit Table */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
+        {activeTab === "chats" && (
+          flaggedChats.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              No slow-response or rated chat sessions to audit yet.
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
+                <tr>
+                  <th className="py-2.5 px-4">Visitor</th>
+                  <th className="py-2.5 px-4">Brand</th>
+                  <th className="py-2.5 px-4">Rep</th>
+                  <th className="py-2.5 px-4">First Response</th>
+                  <th className="py-2.5 px-4">CSAT</th>
+                  <th className="py-2.5 px-4">Disposition</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {flaggedChats.map((v) => (
+                  <tr key={v.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-bold text-slate-900">{v.authorName}</td>
+                    <td className="py-3 px-4 text-slate-600">{v.brandName || "—"}</td>
+                    <td className="py-3 px-4 text-slate-700">{v.assignedRepName || "Unassigned"}</td>
+                    <td className="py-3 px-4 font-mono">
+                      {typeof v.firstResponseTimeSeconds === "number" ? (
+                        <span
+                          className={
+                            v.firstResponseTimeSeconds > 60 ? "text-rose-600 font-bold" : "text-emerald-700"
+                          }
+                        >
+                          {v.firstResponseTimeSeconds}s
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="py-3 px-4">
+                      {typeof v.csatRating === "number" ? `${v.csatRating}/5` : "—"}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600">{v.dispositionTag || v.status || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )
+        )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
-              <Headphones className="w-5 h-5" />
+        {activeTab === "deals" && (
+          closedDealAudits.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              No Closed-Won deals recorded yet.
             </div>
-            <div className="space-y-1">
-              <h4 className="text-xs font-black text-slate-900">
-                DID Voice Call Inspection
-              </h4>
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Full audio playback, talk-to-listen ratios, dead-air detection, and call duration auditing for all inbound and outbound DID calls.
-              </p>
-            </div>
-            <span className="inline-block text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-100">
-              Voice Analytics
-            </span>
-          </div>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
+                <tr>
+                  <th className="py-2.5 px-4">Client</th>
+                  <th className="py-2.5 px-4">Brand</th>
+                  <th className="py-2.5 px-4">Closer</th>
+                  <th className="py-2.5 px-4">Deal Value</th>
+                  <th className="py-2.5 px-4">Contact Verification</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {closedDealAudits.map((l) => {
+                  const verified = Boolean(l.emailAddress?.trim() && l.phoneNumber?.trim());
+                  return (
+                    <tr key={l.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 font-bold text-slate-900">{l.authorName}</td>
+                      <td className="py-3 px-4 text-slate-600">{l.brandName || "—"}</td>
+                      <td className="py-3 px-4 text-slate-700">{l.closerPersona || "—"}</td>
+                      <td className="py-3 px-4 font-mono font-bold text-emerald-700">
+                        ${Number(l.dealValue || 0).toLocaleString()}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            verified
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : "bg-amber-50 text-amber-800 border border-amber-200"
+                          }`}
+                        >
+                          {verified ? "Email & Phone Verified" : "Missing Contact Info"}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )
+        )}
 
-          <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
-              <FileCheck2 className="w-5 h-5" />
+        {activeTab === "sla" && (
+          overdueSlaLeads.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              All scheduled follow-ups are on track with zero SLA breaches.
             </div>
-            <div className="space-y-1">
-              <h4 className="text-xs font-black text-slate-900">
-                Script &amp; Pitch Adherence
-              </h4>
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                AI and supervisor scorecards assessing rep delivery of standard ghostwriting packages, royalty terms, and price objection scripts.
-              </p>
-            </div>
-            <span className="inline-block text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100">
-              100-Point Scorecard
-            </span>
-          </div>
-
-          <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
-              <Lock className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <h4 className="text-xs font-black text-slate-900">
-                Western Persona Isolation
-              </h4>
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Automated regex scanning preventing leaks of Pakistani staff names, regional phrasing, or personal contact info in emails and transcripts.
-              </p>
-            </div>
-            <span className="inline-block text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
-              Security Fence
-            </span>
-          </div>
-
-          <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center font-bold">
-              <FileText className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <h4 className="text-xs font-black text-slate-900">
-                Contract &amp; NDA Audit
-              </h4>
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Automated pre-flight checks ensuring correct brand legal entities, jurisdiction clauses, deposit amounts, and client signatures.
-              </p>
-            </div>
-            <span className="inline-block text-[10px] font-bold text-sky-600 bg-sky-50 px-2 py-0.5 rounded-md border border-sky-100">
-              Zero-Error Guard
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* 4. Active Temporary QA Guidelines */}
-      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
-            <Award className="w-4 h-4" />
-          </div>
-          <div>
-            <h4 className="text-xs font-extrabold text-slate-900">
-              Current Floor Quality Guidelines in Effect
-            </h4>
-            <p className="text-[11px] text-slate-500">
-              All reps must adhere to official Brand Settings templates and maintain 100% unmasked client phone DIDs for immediate follow-up.
-            </p>
-          </div>
-        </div>
-
-        <Link
-          href="/dashboard/followups"
-          className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs transition cursor-pointer self-start md:self-auto shrink-0"
-        >
-          Return to Sales Pipeline
-        </Link>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
+                <tr>
+                  <th className="py-2.5 px-4">Lead</th>
+                  <th className="py-2.5 px-4">Brand</th>
+                  <th className="py-2.5 px-4">Closer</th>
+                  <th className="py-2.5 px-4">Stage</th>
+                  <th className="py-2.5 px-4">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {overdueSlaLeads.map((l) => (
+                  <tr key={l.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-bold text-slate-900">{l.authorName}</td>
+                    <td className="py-3 px-4 text-slate-600">{l.brandName || "—"}</td>
+                    <td className="py-3 px-4 text-slate-700">{l.closerPersona || "—"}</td>
+                    <td className="py-3 px-4 text-amber-700 font-semibold">{l.pipelineStage}</td>
+                    <td className="py-3 px-4">
+                      <Link
+                        href="/dashboard/followups"
+                        className="text-indigo-600 hover:underline font-bold"
+                      >
+                        Review in Follow-ups →
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )
+        )}
       </div>
     </div>
   );

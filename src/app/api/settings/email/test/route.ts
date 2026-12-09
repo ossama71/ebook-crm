@@ -24,10 +24,10 @@ export async function POST(request: NextRequest) {
       encryption: encryption || "starttls",
       username: username || undefined,
       password: password || undefined,
-      fromEmail: fromEmail || "consulting@apexpublishers.com",
-      fromName: fromName || "Apex Ghostwriting Acquisitions",
+      fromEmail: fromEmail || username || "noreply@publishflow.local",
+      fromName: fromName || "Acquisitions Desk",
       testRecipient: testRecipient || undefined,
-      brandName: brandName || "Apex Ghostwriting",
+      brandName: brandName || "Publishing Desk",
     });
 
     return NextResponse.json({

@@ -2,10 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/email";
+import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { apiErrorResponse } from "@/lib/apiError";
 import { readUploadedObject } from "@/lib/objectStorage";
 import { listActiveTenantIds, withResolvedTenant } from "@/lib/tenantRequest";
+
+const INTERNAL_CRON_SECRET = process.env.JWT_SECRET || "omnipublish-internal-cron";
 
 async function dispatchDueMessages(targetThreadId?: string) {
   const now = new Date();
@@ -135,14 +138,27 @@ async function dispatchDueMessages(targetThreadId?: string) {
   return { checked: dueMessages.length, dispatched, failed };
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const tenantIds = await listActiveTenantIds();
+    const headerSecret = request.headers.get("x-internal-cron-secret");
+    const isInternalCron = Boolean(headerSecret && headerSecret === INTERNAL_CRON_SECRET);
+    let targetTenantIds: string[] = [];
+
+    if (isInternalCron) {
+      targetTenantIds = await listActiveTenantIds();
+    } else {
+      const sessionUser = await getSessionUser();
+      if (!sessionUser) {
+        return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+      }
+      targetTenantIds = [sessionUser.tenantId || "omni-tenant-01"];
+    }
+
     let checked = 0;
     let dispatched = 0;
     let failed = 0;
 
-    for (const tenantId of tenantIds) {
+    for (const tenantId of targetTenantIds) {
       try {
         const res = await withResolvedTenant(tenantId, () => dispatchDueMessages());
         checked += res.checked;
@@ -161,10 +177,15 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
-    const { threadId, action, tenantId: bodyTenantId } = body;
+    const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
 
-    return await withResolvedTenant(bodyTenantId || request, async () => {
+    const body = await request.json().catch(() => ({}));
+    const { threadId, action } = body;
+
+    return await withResolvedTenant(sessionUser.tenantId || "omni-tenant-01", async () => {
       if (action === "cancel" && threadId) {
         await prisma.emailMessage.updateMany({
           where: { threadId, status: "queued" },

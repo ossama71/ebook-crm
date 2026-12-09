@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { getAllowedBrandIds, safeJsonParse } from "@/lib/accessControl";
 import { inspectUploadedPdf } from "@/lib/contractPdf";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -11,11 +12,26 @@ export async function GET() {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 
+    const allowedBrands = await getAllowedBrandIds(sessionUser);
+    const brandFilter = allowedBrands !== null ? { id: { in: allowedBrands } } : {};
+    const templateFilter =
+      allowedBrands !== null
+        ? { OR: [{ brandId: null }, { brandId: { in: allowedBrands } }] }
+        : {};
+    const dispatchFilter =
+      allowedBrands === null
+        ? {}
+        : sessionUser.role === "sales_lead"
+        ? { OR: [{ brandId: { in: allowedBrands } }, { sentByUserId: sessionUser.id }] }
+        : { sentByUserId: sessionUser.id };
+
     const [rawTemplates, brands, userPersonas, setups, dispatches] = await Promise.all([
       prisma.contractTemplate.findMany({
+        where: templateFilter,
         orderBy: { createdAt: "desc" },
       }),
       prisma.brand.findMany({
+        where: brandFilter,
         orderBy: { name: "asc" },
       }),
       prisma.brandPersona.findMany({
@@ -27,21 +43,17 @@ export async function GET() {
         },
       }),
       prisma.contractDispatchLog.findMany({
+        where: dispatchFilter,
         orderBy: { sentAt: "desc" },
         take: 100,
       }),
     ]);
 
     const templates = rawTemplates.map((t) => {
-      let placeholders = [];
-      try {
-        placeholders = JSON.parse(t.placeholdersJson || "[]");
-      } catch {
-        placeholders = [];
-      }
+      const parsed = safeJsonParse<any[]>(t.placeholdersJson, []);
       return {
         ...t,
-        placeholders: Array.isArray(placeholders) ? placeholders : [],
+        placeholders: Array.isArray(parsed) ? parsed : [],
       };
     });
 
@@ -110,6 +122,12 @@ export async function POST(request: NextRequest) {
     const sessionUser = await getSessionUser();
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Agency Owner can upload contract templates." },
+        { status: 403 }
+      );
     }
 
     const body = await request.json();

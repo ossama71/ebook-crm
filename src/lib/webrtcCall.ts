@@ -4,9 +4,13 @@ export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun2.l.google.com:19302" },
 ];
 
-export async function fetchIceServers(): Promise<RTCIceServer[]> {
+export async function fetchIceServers(visitorId?: string, tenant?: string): Promise<RTCIceServer[]> {
   try {
-    const res = await fetch("/api/radar/call-config", { cache: "no-store" });
+    const params = new URLSearchParams();
+    if (visitorId) params.set("visitorId", visitorId);
+    if (tenant) params.set("tenant", tenant);
+    const qs = params.toString();
+    const res = await fetch(`/api/radar/call-config${qs ? `?${qs}` : ""}`, { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {

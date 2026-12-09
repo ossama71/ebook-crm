@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand, getAllowedBrandIds } from "@/lib/accessControl";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import { sanitizePackageItems, sumPackageItems } from "@/types/packages";
@@ -30,6 +31,18 @@ export async function GET(request: NextRequest) {
     if (leadId) where.leadId = leadId;
     if (brandId && brandId !== "all") where.brandId = brandId;
     if (status && status !== "all") where.status = status;
+
+    const allowedBrands = await getAllowedBrandIds(sessionUser);
+    if (allowedBrands !== null) {
+      if (brandId && brandId !== "all" && !allowedBrands.includes(brandId)) {
+        return NextResponse.json({ success: true, paymentLinks: [] });
+      }
+      if (sessionUser.role === "sales_lead") {
+        where.OR = [{ brandId: { in: allowedBrands } }, { repUserId: sessionUser.id }];
+      } else {
+        where.repUserId = sessionUser.id;
+      }
+    }
 
     const paymentLinks = await prisma.paymentLinkRecord.findMany({
       where,
@@ -92,6 +105,9 @@ export async function POST(request: NextRequest) {
     });
 
     const effectiveBrandId = attribution.brandId || brandId || null;
+    if (!(await canAccessBrand(sessionUser, effectiveBrandId, true))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
     const effectiveBrandName = attribution.brandName || brandName || "Publishing Desk";
     const effectivePseudonym = attribution.pseudonym || sessionUser.realFullName;
 
@@ -132,7 +148,7 @@ export async function POST(request: NextRequest) {
         personaAccount?.brandEmail ||
         brandAccount?.fromEmail ||
         settings.defaultFromEmail ||
-        "consulting@apexpublishers.com";
+        "";
       const replyTo =
         personaAccount?.brandEmail || brandAccount?.replyToEmail || fromEmail;
 

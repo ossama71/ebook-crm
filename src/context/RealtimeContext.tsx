@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from "react";
+import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 
 type EventHandler<T = any> = (payload: T) => void;
@@ -17,6 +18,8 @@ const RealtimeContext = createContext<RealtimeContextValue | null>(null);
 
 export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   const { currentUser } = useAuth();
+  const pathname = usePathname();
+  const shouldConnectRealtime = Boolean(currentUser?.id && pathname?.startsWith("/dashboard"));
   const [isConnected, setIsConnected] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
   const listenersRef = useRef<Map<string, Set<EventHandler>>>(new Map());
@@ -94,7 +97,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
 
   // Connection management
   const connect = useCallback(() => {
-    if (typeof window === "undefined" || isUnmountedRef.current) return;
+    if (typeof window === "undefined" || isUnmountedRef.current || !shouldConnectRealtime) return;
     if (socketRef.current && (socketRef.current.readyState === WebSocket.OPEN || socketRef.current.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -161,7 +164,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         setIsConnected(false);
         socketRef.current = null;
 
-        if (!isUnmountedRef.current) {
+        if (!isUnmountedRef.current && shouldConnectRealtime) {
           const delay = Math.min(1000 * Math.pow(1.5, reconnectAttemptsRef.current), 10000);
           reconnectAttemptsRef.current += 1;
           reconnectTimeoutRef.current = setTimeout(connect, delay);
@@ -174,10 +177,25 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.error("[Realtime] WebSocket connection initialization failed:", err);
     }
-  }, [currentUser]);
+  }, [currentUser, shouldConnectRealtime, scopeRoom]);
 
-  // Connect on mount and clean up on unmount
+  // Connect on mount and clean up on unmount (only when authenticated inside /dashboard)
   useEffect(() => {
+    if (!shouldConnectRealtime) {
+      isUnmountedRef.current = true;
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+      if (socketRef.current) {
+        try {
+          socketRef.current.close();
+        } catch {}
+        socketRef.current = null;
+      }
+      setIsConnected(false);
+      return;
+    }
+
     isUnmountedRef.current = false;
     connect();
 

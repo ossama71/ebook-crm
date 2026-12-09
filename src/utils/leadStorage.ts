@@ -292,11 +292,36 @@ export function mapDbLeadToNegotiationLead(l: any): NegotiationLead {
   };
 }
 
-const STORAGE_KEY = "omnipublish_negotiation_leads_v1";
-const EVENT_NAME = "omnipublish_leads_updated";
+const BASE_STORAGE_KEY = "publishflow_negotiation_leads_v1";
+const LEGACY_STORAGE_KEY = "omnipublish_negotiation_leads_v1";
+const EVENT_NAME = "publishflow_leads_updated";
+let activeTenantKey = "omni-tenant-01";
+
+function getStorageKey(): string {
+  return `${BASE_STORAGE_KEY}_${activeTenantKey}`;
+}
+
+export function setLeadStorageTenant(tenantId?: string | null): void {
+  const next = (tenantId || "omni-tenant-01").trim() || "omni-tenant-01";
+  activeTenantKey = next;
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch {}
+  }
+}
+
+export function clearStoredNegotiationLeads(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(getStorageKey());
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: [] }));
+  } catch {}
+}
 
 /**
- * Retrieve current negotiation leads from localStorage, falling back to mock leads.
+ * Retrieve current negotiation leads from tenant-scoped localStorage cache.
  */
 export function getStoredNegotiationLeads(): NegotiationLead[] {
   if (typeof window === "undefined") {
@@ -304,7 +329,7 @@ export function getStoredNegotiationLeads(): NegotiationLead[] {
   }
 
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getStorageKey());
     if (!raw) {
       return [];
     }
@@ -332,7 +357,7 @@ export function getStoredNegotiationLeads(): NegotiationLead[] {
           return lead as NegotiationLead;
         });
       if (modified || sanitized.length !== parsed.length) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
+        localStorage.setItem(getStorageKey(), JSON.stringify(sanitized));
       }
       return sanitized;
     }
@@ -344,13 +369,13 @@ export function getStoredNegotiationLeads(): NegotiationLead[] {
 }
 
 /**
- * Persist negotiation leads to localStorage and broadcast event across components.
+ * Persist negotiation leads to tenant-scoped localStorage and broadcast event across components.
  */
 export function saveStoredNegotiationLeads(leads: NegotiationLead[]): void {
   if (typeof window === "undefined") return;
 
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(leads));
+    localStorage.setItem(getStorageKey(), JSON.stringify(leads));
     window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: leads }));
   } catch (err) {
     console.error("Failed to save leads to localStorage:", err);

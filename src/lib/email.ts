@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { prisma } from "@/lib/prisma";
+import { getCurrentTenantId } from "@/lib/tenantContext";
 
 export interface SmtpDiagnosticStep {
   step: string;
@@ -49,9 +50,9 @@ export async function getActiveEmailSettings(brandId?: string, senderUserId?: st
     settings = await prisma.emailSettings.create({
       data: {
         id: "global-email-settings",
-        defaultFromName: "Apex Ghostwriting Acquisitions",
-        defaultFromEmail: "consulting@apexpublishers.com",
-        defaultReplyToEmail: "ops@apexpublishers.com",
+        defaultFromName: "Acquisitions Desk",
+        defaultFromEmail: "",
+        defaultReplyToEmail: "",
       },
     });
   }
@@ -328,7 +329,9 @@ export async function sendEmail(options: SendEmailOptions): Promise<{
 
   let finalHtml = options.html;
   if (settings.enableOpenTracking && options.trackingMessageId) {
-    const trackingPixel = `<img src="${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/api/emails/track?mid=${encodeURIComponent(options.trackingMessageId)}&t=${Date.now()}" width="1" height="1" style="display:none;" alt="" />`;
+    const activeTenant = getCurrentTenantId() || "omni-tenant-01";
+    const appBase = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
+    const trackingPixel = `<img src="${appBase}/api/emails/track?mid=${encodeURIComponent(options.trackingMessageId)}&tenant=${encodeURIComponent(activeTenant)}&cb=${Date.now()}" width="1" height="1" style="display:none;" alt="" />`;
     finalHtml = finalHtml + trackingPixel;
   }
 
@@ -401,10 +404,10 @@ export function generateEmailSignature(params: {
   brandWebsite?: string;
   legalEntity?: string;
 }): string {
-  const persona = params.personaName || "Daniel Craig";
+  const persona = params.personaName || "Senior Specialist";
   const title = params.personaTitle || "Senior Acquisitions Director & Publishing Consultant";
-  const brand = params.brandName || "Apex Ghostwriting";
-  const phone = params.phoneDid || "+1 (302) 555-0144";
+  const brand = params.brandName || "Publishing Desk";
+  const phone = params.phoneDid || "";
   const domain = params.brandWebsite || `${brand.toLowerCase().replace(/[^a-z0-9]/g, "")}.com`;
   const legal = params.legalEntity || `${brand} LLC`;
 

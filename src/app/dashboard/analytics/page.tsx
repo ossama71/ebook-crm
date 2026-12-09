@@ -1,116 +1,357 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
-import { NegotiationLead } from "@/types/radar";
-import { getStoredNegotiationLeads } from "@/utils/leadStorage";
 import { Skeleton, ErrorStateCard } from "@/components/common/Skeleton";
-import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import {
-  TrendingUp,
+  extractApiErrorMessage,
+  getFriendlyErrorMessage,
+  safeParseResponseJson,
+} from "@/lib/clientError";
+import {
   Award,
-  DollarSign,
-  Phone,
-  Clock,
   CheckCircle2,
-  AlertTriangle,
-  Calendar,
   Building2,
-  Users,
   Target,
   BarChart3,
-  Filter,
   Download,
-  ArrowUpRight,
-  ArrowDownRight,
-  Sparkles,
-  Zap,
   BookOpen,
-  PieChart,
-  ChevronRight,
 } from "lucide-react";
 
+interface RawAnalyticsLead {
+  id: string;
+  authorName?: string;
+  brandId?: string | null;
+  brandName?: string | null;
+  closerId?: string | null;
+  closerPersona?: string | null;
+  pipelineStage: string;
+  dealValue?: number | null;
+  depositRequirement?: number | null;
+  genre?: string | null;
+  createdAt?: string;
+  stepsHistory?: Array<{ channel?: string; status?: string; loggedAt?: string; createdAt?: string }>;
+  interactions?: Array<{ type?: string; channel?: string }>;
+}
+
+interface PaymentSummaryItem {
+  id: string;
+  brandId?: string | null;
+  brandName?: string | null;
+  leadId?: string | null;
+  amount: number;
+  status: string;
+  paidAt?: string | null;
+  sentAt?: string | null;
+}
+
+function getTimeRangeStart(range: "today" | "week" | "month" | "ytd"): Date {
+  const now = new Date();
+  if (range === "today") {
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  }
+  if (range === "week") {
+    const d = new Date(now);
+    d.setDate(d.getDate() - 7);
+    return d;
+  }
+  if (range === "month") {
+    return new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+  }
+  return new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+}
+
 export default function AnalyticsPage() {
-  const { currentUser, brands } = useAuth();
+  const { currentUser, brands, agencyName } = useAuth();
   const [timeRange, setTimeRange] = useState<"today" | "week" | "month" | "ytd">("month");
   const [selectedBrand, setSelectedBrand] = useState("all");
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
-  const [leads, setLeads] = useState<NegotiationLead[]>([]);
+  const [leads, setLeads] = useState<RawAnalyticsLead[]>([]);
+  const [payments, setPayments] = useState<PaymentSummaryItem[]>([]);
+  const [visitorCount, setVisitorCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  const fetchLeadsData = async () => {
+  const fetchAnalyticsData = useCallback(async () => {
     setIsLoading(true);
     setFetchError(null);
     try {
-      const res = await fetch("/api/leads");
-      const data = await safeParseResponseJson(res);
-      if (!res.ok) {
-        throw new Error(await extractApiErrorMessage(res, "Failed to load live performance analytics.", data));
+      const [leadsRes, paymentsRes, visitorsRes] = await Promise.all([
+        fetch("/api/leads", { cache: "no-store" }),
+        fetch("/api/payments", { cache: "no-store" }).catch(() => null),
+        fetch("/api/radar/visitors", { cache: "no-store" }).catch(() => null),
+      ]);
+
+      const leadsData = await safeParseResponseJson(leadsRes);
+      if (!leadsRes.ok) {
+        throw new Error(
+          await extractApiErrorMessage(leadsRes, "Failed to load live performance analytics.", leadsData)
+        );
       }
-      if (data?.success && Array.isArray(data.leads)) {
-        setLeads(data.leads);
-      } else if (data?.error) {
-        throw new Error(getFriendlyErrorMessage(data.error, "Failed to load live performance analytics."));
+      if (leadsData?.success && Array.isArray(leadsData.leads)) {
+        setLeads(leadsData.leads);
+      }
+
+      if (paymentsRes?.ok) {
+        const payData = await safeParseResponseJson(paymentsRes);
+        if (payData?.success && Array.isArray(payData.paymentLinks)) {
+          setPayments(payData.paymentLinks);
+        }
+      }
+
+      if (visitorsRes?.ok) {
+        const visData = await safeParseResponseJson(visitorsRes);
+        if (visData?.success && Array.isArray(visData.visitors)) {
+          setVisitorCount(visData.visitors.length);
+        }
       }
     } catch (err: any) {
-      console.error("Failed to load analytics leads:", err);
-      const local = getStoredNegotiationLeads();
-      if (local && local.length > 0) {
-        setLeads(local);
-      } else {
-        setFetchError(getFriendlyErrorMessage(err, "Failed to load live performance analytics."));
-      }
+      setFetchError(getFriendlyErrorMessage(err, "Failed to load live performance analytics."));
     } finally {
       setIsLoading(false);
     }
-  };
-
-  useEffect(() => {
-    const local = getStoredNegotiationLeads();
-    if (local && local.length > 0) {
-      setLeads(local);
-      setIsLoading(false);
-    }
-    fetchLeadsData();
   }, []);
 
+  useEffect(() => {
+    fetchAnalyticsData();
+  }, [fetchAnalyticsData]);
+
   const currentPersona =
-    currentUser?.westernPersonaName ||
-    (currentUser?.role === "owner"
-      ? "Ali Khan"
-      : currentUser?.role === "sales_lead"
-      ? "David Miller"
-      : "Daniel Craig");
+    (currentUser?.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment"
+      ? currentUser.westernPersonaName
+      : null) ||
+    currentUser?.realFullName ||
+    "Sales Representative";
 
-  // Dynamic calculations from leads
-  const activeLeads = leads.filter(l => l.pipelineStage !== "Cold Lead Pool");
-  const closedWonLeads = leads.filter(l => l.pipelineStage === "Closed-Won");
-  const inNegotiationLeads = leads.filter(l => l.pipelineStage === "In Negotiation" || l.pipelineStage === "Hot Assigned");
+  const rangeStart = useMemo(() => getTimeRangeStart(timeRange), [timeRange]);
 
-  const totalClosedWonRevenue = closedWonLeads.reduce((acc, curr) => acc + curr.dealValue, 0);
-  const totalPipelineRevenue = inNegotiationLeads.reduce((acc, curr) => acc + curr.dealValue, 0);
+  const filteredLeads = useMemo(() => {
+    return leads.filter((l) => {
+      if (selectedBrand !== "all") {
+        const matchId = l.brandId === selectedBrand;
+        const matchName = l.brandName === selectedBrand;
+        if (!matchId && !matchName) return false;
+      }
+      if (l.createdAt) {
+        const d = new Date(l.createdAt);
+        if (!Number.isNaN(d.getTime()) && d < rangeStart) return false;
+      }
+      return true;
+    });
+  }, [leads, selectedBrand, rangeStart]);
+
+  const filteredPayments = useMemo(() => {
+    return payments.filter((p) => {
+      if (selectedBrand !== "all") {
+        if (p.brandId !== selectedBrand && p.brandName !== selectedBrand) return false;
+      }
+      const refDate = p.paidAt || p.sentAt;
+      if (refDate) {
+        const d = new Date(refDate);
+        if (!Number.isNaN(d.getTime()) && d < rangeStart) return false;
+      }
+      return true;
+    });
+  }, [payments, selectedBrand, rangeStart]);
+
+  const activeLeads = filteredLeads.filter((l) => l.pipelineStage !== "Cold Lead Pool");
+  const closedWonLeads = filteredLeads.filter((l) => l.pipelineStage === "Closed-Won");
+  const inNegotiationLeads = filteredLeads.filter(
+    (l) => l.pipelineStage === "In Negotiation" || l.pipelineStage === "Hot Assigned"
+  );
+
+  const totalClosedWonRevenue = closedWonLeads.reduce((acc, curr) => acc + (Number(curr.dealValue) || 0), 0);
+  const totalPipelineRevenue = inNegotiationLeads.reduce((acc, curr) => acc + (Number(curr.dealValue) || 0), 0);
   const totalDealsClosed = closedWonLeads.length;
   const avgDealSize = totalDealsClosed > 0 ? Math.round(totalClosedWonRevenue / totalDealsClosed) : 0;
-  const collectedDeposits = Math.round(totalClosedWonRevenue * 0.5);
-  const targetAmount = currentUser?.monthlyDepositTarget || 50000;
-  const targetPacingPercent = targetAmount > 0 ? Math.min(100, Math.round((collectedDeposits / targetAmount) * 100)) : 0;
-  const pitchCallsCount = leads.reduce((acc, l) => acc + (l.stepsHistory?.filter(s => s.channel === "Phone Call").length || 0), 0);
-  const closeRateDisplay = activeLeads.length > 0 ? `${Math.round((totalDealsClosed / activeLeads.length) * 100)}%` : "0%";
+
+  const paidPayments = filteredPayments.filter((p) => p.status === "paid");
+  const collectedDeposits = paidPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+  const targetAmount = currentUser?.monthlyDepositTarget || 15000;
+  const targetPacingPercent =
+    targetAmount > 0 ? Math.min(100, Math.round((collectedDeposits / targetAmount) * 100)) : 0;
+
+  const pitchCallsCount = filteredLeads.reduce((acc, l) => {
+    const stepCalls = (l.stepsHistory || []).filter((s) => s.channel === "Phone Call").length;
+    const interCalls = (l.interactions || []).filter(
+      (i) => i.channel === "Phone Call" || i.type === "call_outbound" || i.type === "call_inbound"
+    ).length;
+    return acc + Math.max(stepCalls, interCalls);
+  }, 0);
+
+  const closeRateNumber = activeLeads.length > 0 ? (totalDealsClosed / activeLeads.length) * 100 : 0;
+  const closeRateDisplay = `${closeRateNumber.toFixed(1)}%`;
+
+  // Dynamic Conversion Funnel
+  const funnelSteps = useMemo(() => {
+    const baseTotal = Math.max(visitorCount, filteredLeads.length, 1);
+    const totalPipelineVal = filteredLeads.reduce((s, l) => s + (Number(l.dealValue) || 0), 0);
+    const callLeads = filteredLeads.filter(
+      (l) =>
+        (l.stepsHistory || []).some((s) => s.channel === "Phone Call") ||
+        (l.interactions || []).some((i) => i.channel === "Phone Call" || i.type?.includes("call"))
+    );
+    const sentPayVal = filteredPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+    const rows = [
+      {
+        stage: "1. Live Radar Visitors Tracked",
+        count: visitorCount,
+        val: `${visitorCount} Sessions`,
+        color: "bg-slate-900",
+      },
+      {
+        stage: "2. Qualified CRM Leads Created",
+        count: filteredLeads.length,
+        val: `$${totalPipelineVal.toLocaleString()}`,
+        color: "bg-indigo-600",
+      },
+      {
+        stage: "3. Leads Reached via Pitch / Call",
+        count: callLeads.length,
+        val: `$${callLeads.reduce((s, l) => s + (Number(l.dealValue) || 0), 0).toLocaleString()}`,
+        color: "bg-indigo-500",
+      },
+      {
+        stage: "4. Payment Links Dispatched",
+        count: filteredPayments.length,
+        val: `$${sentPayVal.toLocaleString()}`,
+        color: "bg-amber-500",
+      },
+      {
+        stage: "5. Closed-Won Deals",
+        count: totalDealsClosed,
+        val: `$${totalClosedWonRevenue.toLocaleString()}`,
+        color: "bg-emerald-600",
+      },
+    ];
+
+    return rows.map((r) => ({
+      ...r,
+      pct: baseTotal > 0 ? `${Math.min(100, Math.round((r.count / baseTotal) * 100))}%` : "0%",
+    }));
+  }, [visitorCount, filteredLeads, filteredPayments, totalDealsClosed, totalClosedWonRevenue]);
+
+  // Dynamic Brand Breakdown
+  const brandBreakdown = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; domain: string; rev: number; deals: number; totalLeads: number }
+    >();
+    for (const b of brands) {
+      map.set(b.name, {
+        name: b.name,
+        domain: b.defaultDomain || "workspace",
+        rev: 0,
+        deals: 0,
+        totalLeads: 0,
+      });
+    }
+    for (const l of filteredLeads) {
+      const bName = l.brandName || "Unassigned Brand";
+      const entry = map.get(bName) || {
+        name: bName,
+        domain: "",
+        rev: 0,
+        deals: 0,
+        totalLeads: 0,
+      };
+      entry.totalLeads += 1;
+      if (l.pipelineStage === "Closed-Won") {
+        entry.deals += 1;
+        entry.rev += Number(l.dealValue) || 0;
+      }
+      map.set(bName, entry);
+    }
+    const list = Array.from(map.values()).sort((a, b) => b.rev - a.rev || b.totalLeads - a.totalLeads);
+    const totalRev = list.reduce((s, x) => s + x.rev, 0);
+    return list.map((b, idx) => ({
+      ...b,
+      pct: totalRev > 0 ? `${((b.rev / totalRev) * 100).toFixed(1)}%` : "0%",
+      barColor: idx % 3 === 0 ? "bg-indigo-600" : idx % 3 === 1 ? "bg-sky-600" : "bg-teal-600",
+    }));
+  }, [brands, filteredLeads]);
+
+  // Dynamic Closer Leaderboard
+  const leaderboard = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; name: string; isYou: boolean; deals: number; active: number; calls: number; rev: number }
+    >();
+    for (const l of filteredLeads) {
+      if (!l.closerId && !l.closerPersona) continue;
+      if (l.pipelineStage === "Cold Lead Pool") continue;
+      const key = l.closerId || l.closerPersona || "unassigned";
+      const name =
+        l.closerPersona && l.closerPersona !== "Pending Assignment"
+          ? l.closerPersona
+          : "Sales Representative";
+      const existing = map.get(key) || {
+        key,
+        name,
+        isYou: Boolean(currentUser?.id && l.closerId === currentUser.id),
+        deals: 0,
+        active: 0,
+        calls: 0,
+        rev: 0,
+      };
+      existing.active += 1;
+      existing.calls += (l.interactions || []).filter((i) => i.channel === "Phone Call" || i.type?.includes("call")).length;
+      if (l.pipelineStage === "Closed-Won") {
+        existing.deals += 1;
+        existing.rev += Number(l.dealValue) || 0;
+      }
+      map.set(key, existing);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.rev - a.rev || b.deals - a.deals)
+      .map((rep, idx) => ({
+        ...rep,
+        rank: idx + 1,
+        rate: rep.active > 0 ? `${((rep.deals / rep.active) * 100).toFixed(1)}%` : "0.0%",
+      }));
+  }, [filteredLeads, currentUser]);
+
+  // Dynamic Genre Breakdown
+  const genreBreakdown = useMemo(() => {
+    const map = new Map<string, { genre: string; deals: number; total: number; rev: number }>();
+    for (const l of filteredLeads) {
+      const gName = (l.genre || "General Publishing").trim();
+      const entry = map.get(gName) || { genre: gName, deals: 0, total: 0, rev: 0 };
+      entry.total += 1;
+      if (l.pipelineStage === "Closed-Won") {
+        entry.deals += 1;
+        entry.rev += Number(l.dealValue) || 0;
+      }
+      map.set(gName, entry);
+    }
+    const rows = Array.from(map.values()).sort((a, b) => b.rev - a.rev || b.total - a.total).slice(0, 6);
+    const totalRev = rows.reduce((s, r) => s + r.rev, 0);
+    return rows.map((r) => ({
+      ...r,
+      avg: r.deals > 0 ? `$${Math.round(r.rev / r.deals).toLocaleString()}` : "$0",
+      pct: totalRev > 0 ? `${((r.rev / totalRev) * 100).toFixed(1)}%` : "0%",
+    }));
+  }, [filteredLeads]);
 
   const handleExportReport = () => {
     const reportData = {
-      agencyName: "OmniPublish BPO Floor",
-      closerPersona: currentPersona,
+      companyName: agencyName || "PublishFlow Workspace",
+      repName: currentPersona,
       timeRange,
+      selectedBrand,
       totalClosedRevenue: totalClosedWonRevenue,
-      milestoneDepositsCollected: collectedDeposits,
+      pipelineValue: totalPipelineRevenue,
+      collectedPayments: collectedDeposits,
       dealsWon: totalDealsClosed,
       avgDealSize,
-      closeRatePercent: "28.6%",
-      pitchCallsHeld: 64,
+      closeRatePercent: closeRateDisplay,
+      pitchCallsLogged: pitchCallsCount,
+      brandBreakdown,
+      leaderboard,
       generatedAt: new Date().toISOString(),
     };
 
@@ -118,18 +359,17 @@ export default function AnalyticsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `omnipublish-sales-analytics-${currentPersona.toLowerCase().replace(/\s+/g, "-")}-${timeRange}.json`;
+    a.download = `publishflow-analytics-${timeRange}.json`;
     a.click();
     URL.revokeObjectURL(url);
 
-    setExportNotice(`✓ Full floor analytics exported for ${currentPersona}!`);
+    setExportNotice(`✓ Live analytics exported for ${agencyName || "your workspace"}!`);
     setTimeout(() => setExportNotice(null), 3500);
   };
 
   return (
     <div className="space-y-3 max-w-7xl mx-auto pb-8">
-      {/* 1. Sleek Header Bar (No Wasted Space) */}
-      <div className="flex items-center justify-between gap-3 pb-1 border-b border-slate-200/80">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-1 border-b border-slate-200/80">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
             <BarChart3 className="w-3.5 h-3.5" />
@@ -138,13 +378,26 @@ export default function AnalyticsPage() {
             Sales Analytics &amp; Closer Scorecard
           </h1>
           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
-            Live Performance Hub
+            Live DB Metrics
           </span>
         </div>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Timeframe Selector */}
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {brands.length > 0 && (
+            <select
+              value={selectedBrand}
+              onChange={(e) => setSelectedBrand(e.target.value)}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+            >
+              <option value="all">All Brands</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <div className="flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-xs">
             {(
               [
@@ -153,7 +406,7 @@ export default function AnalyticsPage() {
                 { id: "month", label: "Month" },
                 { id: "ytd", label: "YTD" },
               ] as const
-            ).map(t => (
+            ).map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -169,7 +422,6 @@ export default function AnalyticsPage() {
             ))}
           </div>
 
-          {/* Export Report */}
           <button
             type="button"
             onClick={handleExportReport}
@@ -181,433 +433,332 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
-      {/* Export Notice */}
       {exportNotice && (
-        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center gap-2 shadow-xs animate-in fade-in duration-150">
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center gap-2 shadow-xs">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{exportNotice}</span>
         </div>
       )}
 
       {isLoading && leads.length === 0 ? (
-        <div className="space-y-4 animate-in fade-in">
-          {/* Rep banner skeleton */}
-          <div className="p-5 rounded-3xl bg-slate-900 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5">
-              <Skeleton className="w-12 h-12 rounded-2xl bg-slate-800 shrink-0" />
-              <div className="space-y-2">
-                <Skeleton className="w-36 h-5 rounded-md bg-slate-800" />
-                <Skeleton className="w-64 h-3 rounded bg-slate-800" />
-              </div>
-            </div>
-            <div className="flex items-center gap-4">
-              <div className="space-y-1.5 text-right">
-                <Skeleton className="w-24 h-3 rounded bg-slate-800 ml-auto" />
-                <Skeleton className="w-20 h-6 rounded bg-slate-800 ml-auto" />
-              </div>
-              <div className="h-8 w-px bg-slate-800" />
-              <div className="space-y-1.5 text-right">
-                <Skeleton className="w-20 h-3 rounded bg-slate-800 ml-auto" />
-                <Skeleton className="w-24 h-6 rounded bg-slate-800 ml-auto" />
-              </div>
-            </div>
+        <div className="space-y-4">
+          <div className="p-5 rounded-3xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-4">
+            <Skeleton className="w-48 h-8 rounded bg-slate-800" />
+            <Skeleton className="w-32 h-8 rounded bg-slate-800" />
           </div>
-
-          {/* 6 KPI Skeletons */}
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-            {[1, 2, 3, 4, 5, 6].map(i => (
-              <div key={i} className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2">
+            {[1, 2, 3, 4, 5, 6].map((i) => (
+              <div key={i} className="p-4 rounded-2xl bg-white border border-slate-200 space-y-2">
                 <Skeleton className="w-20 h-3 rounded" />
                 <Skeleton className="w-24 h-7 rounded-md" />
-                <Skeleton className="w-16 h-3 rounded" />
               </div>
             ))}
-          </div>
-
-          {/* 2 Chart Skeletons */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="space-y-1">
-                  <Skeleton className="w-48 h-4 rounded" />
-                  <Skeleton className="w-72 h-3 rounded" />
-                </div>
-                <Skeleton className="w-28 h-6 rounded-xl" />
-              </div>
-              <div className="space-y-3 pt-2">
-                {[1, 2, 3, 4, 5].map(j => (
-                  <div key={j} className="space-y-1.5">
-                    <div className="flex justify-between">
-                      <Skeleton className="w-40 h-3 rounded" />
-                      <Skeleton className="w-20 h-3 rounded" />
-                    </div>
-                    <Skeleton className="w-full h-2.5 rounded-full" />
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
-              <div className="space-y-1">
-                <Skeleton className="w-36 h-4 rounded" />
-                <Skeleton className="w-48 h-3 rounded" />
-              </div>
-              <div className="space-y-3 pt-2">
-                {[1, 2, 3].map(k => (
-                  <div key={k} className="p-3 rounded-2xl border border-slate-100 flex items-center justify-between">
-                    <div className="space-y-1">
-                      <Skeleton className="w-28 h-4 rounded" />
-                      <Skeleton className="w-16 h-3 rounded" />
-                    </div>
-                    <Skeleton className="w-16 h-5 rounded-lg" />
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
         </div>
       ) : fetchError && leads.length === 0 ? (
         <ErrorStateCard
           title="Failed to Load Performance Analytics"
           message={fetchError}
-          onRetry={fetchLeadsData}
+          onRetry={fetchAnalyticsData}
         />
       ) : (
         <>
-          {/* 2. Rep Profile Performance Banner */}
           <div className="p-4 md:p-5 rounded-3xl bg-linear-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-md border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 flex items-center justify-center font-black text-lg">
-            {currentPersona.charAt(0)}
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 flex items-center justify-center font-black text-lg">
+                {currentPersona.charAt(0).toUpperCase()}
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-extrabold text-white">{currentPersona}</h2>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 uppercase">
+                    {currentUser?.role?.replace("_", " ") || "Team Member"}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300">
+                  {agencyName || "PublishFlow Workspace"} • {filteredLeads.length} leads in selected timeframe
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-4 text-right">
+              <div>
+                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
+                  Monthly Close Target
+                </span>
+                <div className="text-lg font-black text-emerald-400">${targetAmount.toLocaleString()}</div>
+              </div>
+              <div className="h-8 w-px bg-slate-800" />
+              <div>
+                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
+                  Collected Pacing
+                </span>
+                <div className="text-lg font-black text-white">{targetPacingPercent}% Funded</div>
+              </div>
+            </div>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-extrabold text-white">{currentPersona}</h2>
-              <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                Top Closer (Tier 1)
+
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Closed-Won Revenue
+              </span>
+              <div className="text-xl font-black text-emerald-950">
+                ${totalClosedWonRevenue.toLocaleString()}
+              </div>
+              <div className="text-[10px] font-bold text-slate-500">
+                Pipeline: ${totalPipelineRevenue.toLocaleString()}
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Payments Collected
+              </span>
+              <div className="text-xl font-black text-slate-900">
+                ${collectedDeposits.toLocaleString()}
+              </div>
+              <span className="text-[10px] text-slate-500 font-medium block">
+                {paidPayments.length} confirmed paid
               </span>
             </div>
-            <p className="text-xs text-slate-300">
-              Assigned Floor Role: Senior Front Sales Closer • Governing Jurisdiction: Delaware &amp; California Brands
-            </p>
-          </div>
-        </div>
 
-        <div className="flex items-center gap-4 text-right">
-          <div>
-            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-              Monthly Close Target
-            </span>
-            <div className="text-lg font-black text-emerald-400">${targetAmount.toLocaleString()}</div>
-          </div>
-          <div className="h-8 w-px bg-slate-800" />
-          <div>
-            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-              Target Pacing
-            </span>
-            <div className="text-lg font-black text-white">{targetPacingPercent}% Funded</div>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. High-Density Executive KPI Grid (6 Metrics) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        {/* Metric 1: Closed-Won Revenue */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-            Closed-Won Revenue
-          </span>
-          <div className="text-xl font-black text-emerald-950">
-            ${totalClosedWonRevenue.toLocaleString()}
-          </div>
-          <div className="flex items-center gap-1 text-[10px] font-bold text-slate-500">
-            <span>Pipeline: ${totalPipelineRevenue.toLocaleString()}</span>
-          </div>
-        </div>
-
-        {/* Metric 2: Milestone Deposits Collected */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-            50% Deposits In Bank
-          </span>
-          <div className="text-xl font-black text-slate-900">
-            ${collectedDeposits.toLocaleString()}
-          </div>
-          <span className="text-[10px] text-slate-500 font-medium block">
-            Stripe &amp; Merchant Clear
-          </span>
-        </div>
-
-        {/* Metric 3: Deals Closed */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-            Authors Signed
-          </span>
-          <div className="text-xl font-black text-indigo-950">
-            {totalDealsClosed} Books
-          </div>
-          <span className="text-[10px] text-indigo-600 font-semibold block">
-            Avg deal: ${avgDealSize.toLocaleString()}
-          </span>
-        </div>
-
-        {/* Metric 4: Close Rate */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-            Pitch Close Rate
-          </span>
-          <div className="text-xl font-black text-slate-900">{closeRateDisplay}</div>
-          <div className="flex items-center gap-1 text-[10px] font-bold text-slate-500">
-            <span>Active deals: {activeLeads.length}</span>
-          </div>
-        </div>
-
-        {/* Metric 5: Pitch Calls Held */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-            Virtual DID Pitches
-          </span>
-          <div className="text-xl font-black text-slate-900">{pitchCallsCount} Calls</div>
-          <span className="text-[10px] text-slate-500 font-medium block">
-            Scheduled &amp; Held
-          </span>
-        </div>
-
-        {/* Metric 6: Cold Pool Recovery */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-            Cold Pool Leads
-          </span>
-          <div className="text-xl font-black text-slate-900">
-            {leads.filter(l => l.pipelineStage === "Cold Lead Pool").length} Leads
-          </div>
-          <span className="text-[10px] text-slate-500 font-medium block">
-            Available to claim
-          </span>
-        </div>
-      </div>
-
-      {/* 4. Sales Funnel & Brands Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Conversion Funnel (7 cols) */}
-        <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-                <Target className="w-4 h-4 text-indigo-600" />
-                <span>Full Front-Sales Conversion Funnel</span>
-              </h3>
-            </div>
-            <span className="text-[11px] font-black text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200">
-              9.9% Overall Conversion
-            </span>
-          </div>
-
-          {/* Funnel Progress Bars */}
-          <div className="space-y-3 pt-1">
-            {[
-              { stage: "1. Website Inquiries (Live Radar Chats)", count: 142, pct: "100%", val: "$497,000", color: "bg-slate-900" },
-              { stage: "2. Scheduled Virtual DID Pitch Calls", count: 64, pct: "45.1%", val: "$224,000", color: "bg-indigo-600" },
-              { stage: "3. Active Negotiations & Scope Quotes", count: 40, pct: "28.2%", val: "$140,000", color: "bg-indigo-500" },
-              { stage: "4. Sent Milestone Deposit Links (50%)", count: 22, pct: "15.5%", val: "$77,000", color: "bg-amber-500" },
-              { stage: "5. Closed-Won & Funded Manuscripts", count: 14, pct: "9.9%", val: `$${totalClosedWonRevenue.toLocaleString()}`, color: "bg-emerald-600" },
-            ].map(item => (
-              <div key={item.stage} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-slate-800">{item.stage}</span>
-                  <div className="flex items-center gap-2 font-mono">
-                    <span className="text-slate-500 text-[11px]">{item.count} Authors ({item.pct})</span>
-                    <span className="font-extrabold text-slate-900">{item.val}</span>
-                  </div>
-                </div>
-                <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full ${item.color} rounded-full transition-all duration-500`}
-                    style={{ width: item.pct }}
-                  />
-                </div>
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Deals Won
+              </span>
+              <div className="text-xl font-black text-indigo-950">
+                {totalDealsClosed} Deals
               </div>
-            ))}
+              <span className="text-[10px] text-indigo-600 font-semibold block">
+                Avg deal: ${avgDealSize.toLocaleString()}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Active Close Rate
+              </span>
+              <div className="text-xl font-black text-slate-900">{closeRateDisplay}</div>
+              <div className="text-[10px] font-bold text-slate-500">
+                Active deals: {activeLeads.length}
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Pitch Calls Logged
+              </span>
+              <div className="text-xl font-black text-slate-900">{pitchCallsCount} Calls</div>
+              <span className="text-[10px] text-slate-500 font-medium block">
+                From lead interactions
+              </span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Cold Pool Leads
+              </span>
+              <div className="text-xl font-black text-slate-900">
+                {filteredLeads.filter((l) => l.pipelineStage === "Cold Lead Pool").length} Leads
+              </div>
+              <span className="text-[10px] text-slate-500 font-medium block">
+                Available to claim
+              </span>
+            </div>
           </div>
 
-          <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-950 flex items-center justify-between">
-            <span className="font-semibold">
-              Highest Drop-off Point: <strong>Scheduled Call → Active Negotiation (37.5% drop)</strong>
-            </span>
-            <Link
-              href="/dashboard/followups"
-              className="text-[11px] font-extrabold text-indigo-700 hover:text-indigo-900 underline"
-            >
-              Audit Follow-up Pipeline →
-            </Link>
-          </div>
-        </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+                  <Target className="w-4 h-4 text-indigo-600" />
+                  <span>Live Sales Conversion Funnel</span>
+                </h3>
+                <span className="text-[11px] font-black text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200">
+                  {closeRateDisplay} Close Rate
+                </span>
+              </div>
 
-        {/* Right: Brands Share & Profitability (5 cols) */}
-        <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
+              <div className="space-y-3 pt-1">
+                {funnelSteps.map((item) => (
+                  <div key={item.stage} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-800">{item.stage}</span>
+                      <div className="flex items-center gap-2 font-mono">
+                        <span className="text-slate-500 text-[11px]">
+                          {item.count} ({item.pct})
+                        </span>
+                        <span className="font-extrabold text-slate-900">{item.val}</span>
+                      </div>
+                    </div>
+                    <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full ${item.color} rounded-full transition-all duration-500`}
+                        style={{ width: item.pct }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-950 flex items-center justify-between">
+                <span className="font-semibold">
+                  {inNegotiationLeads.length} leads currently in active negotiation or follow-up.
+                </span>
+                <Link
+                  href="/dashboard/followups"
+                  className="text-[11px] font-extrabold text-indigo-700 hover:text-indigo-900 underline"
+                >
+                  Open Follow-up Pipeline →
+                </Link>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
               <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-indigo-600" />
-                <span>Publishing Brands</span>
+                <span>Brands Performance</span>
               </h3>
+
+              {brandBreakdown.length === 0 ? (
+                <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 text-xs text-slate-500">
+                  No brands configured yet. Create a brand in Settings to track per-brand conversion.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {brandBreakdown.map((brand) => (
+                    <div
+                      key={brand.name}
+                      className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5 font-extrabold text-slate-900">
+                            <span>{brand.name}</span>
+                            {brand.domain && (
+                              <span className="text-[10px] font-mono text-slate-400">
+                                ({brand.domain})
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-slate-500">
+                            {brand.deals} Closed / {brand.totalLeads} Leads
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <div className="font-black text-slate-900">${brand.rev.toLocaleString()}</div>
+                          <span className="text-[10px] font-bold text-indigo-600">{brand.pct} Share</span>
+                        </div>
+                      </div>
+                      <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                        <div className={`h-full ${brand.barColor} rounded-full`} style={{ width: brand.pct }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="space-y-3">
-            {[
-              {
-                name: "Apex Ghostwriting",
-                rev: "$24,800",
-                deals: "7 Deals",
-                pct: "51.0%",
-                color: "bg-indigo-600 text-white",
-                barColor: "bg-indigo-600",
-                domain: "apexpublishers.com",
-              },
-              {
-                name: "Royal Ghostwriters",
-                rev: "$16,400",
-                deals: "5 Deals",
-                pct: "33.7%",
-                color: "bg-sky-600 text-white",
-                barColor: "bg-sky-600",
-                domain: "royalghostwriters.com",
-              },
-              {
-                name: "Starlight Books",
-                rev: "$7,400",
-                deals: "2 Deals",
-                pct: "15.3%",
-                color: "bg-teal-600 text-white",
-                barColor: "bg-teal-600",
-                domain: "starlightbooks.com",
-              },
-            ].map(brand => (
-              <div key={brand.name} className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 font-extrabold text-slate-900">
-                      <span>{brand.name}</span>
-                      <span className="text-[10px] font-mono text-slate-400">({brand.domain})</span>
-                    </div>
-                    <span className="text-[11px] text-slate-500">{brand.deals} Closed</span>
-                  </div>
-                  <div className="text-right">
-                    <div className="font-black text-slate-900">{brand.rev}</div>
-                    <span className="text-[10px] font-bold text-indigo-600">{brand.pct} Share</span>
-                  </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
+              <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+                <Award className="w-4 h-4 text-amber-500" />
+                <span>Sales Floor Closer Leaderboard</span>
+              </h3>
+
+              {leaderboard.length === 0 ? (
+                <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 text-xs text-slate-500">
+                  No assigned closer activity in this timeframe yet.
                 </div>
-
-                <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
-                  <div className={`h-full ${brand.barColor} rounded-full`} style={{ width: brand.pct }} />
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                        <th className="pb-2">Closer Persona</th>
+                        <th className="pb-2 text-center">Deals Won</th>
+                        <th className="pb-2 text-center">Calls Logged</th>
+                        <th className="pb-2 text-center">Close Rate</th>
+                        <th className="pb-2 text-right">Revenue</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {leaderboard.map((rep) => (
+                        <tr
+                          key={rep.key}
+                          className={`transition ${
+                            rep.isYou ? "bg-indigo-50/70 font-bold" : "hover:bg-slate-50/80"
+                          }`}
+                        >
+                          <td className="py-2.5 flex items-center gap-2">
+                            <span
+                              className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0 ${
+                                rep.rank === 1
+                                  ? "bg-amber-400 text-amber-950"
+                                  : rep.rank === 2
+                                  ? "bg-slate-300 text-slate-800"
+                                  : "bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {rep.rank}
+                            </span>
+                            <span className="font-extrabold text-slate-900">{rep.name}</span>
+                            {rep.isYou && (
+                              <span className="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-indigo-600 text-white">
+                                YOU
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 text-center font-bold text-slate-800">{rep.deals}</td>
+                          <td className="py-2.5 text-center text-slate-600">{rep.calls}</td>
+                          <td className="py-2.5 text-center font-extrabold text-emerald-600">{rep.rate}</td>
+                          <td className="py-2.5 text-right font-black text-slate-900">
+                            ${rep.rev.toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              </div>
-            ))}
-          </div>
+              )}
+            </div>
 
-          <div className="p-3 rounded-2xl bg-slate-100 border border-slate-200 text-[11px] text-slate-600">
-            <strong>Floor Tip:</strong> Apex Ghostwriting has the highest average order value ($3,542/deal) driven by executive non-fiction scopes.
-          </div>
-        </div>
-      </div>
+            <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
+              <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-indigo-600" />
+                <span>Book Genres &amp; Deal Size</span>
+              </h3>
 
-      {/* 5. Closer Leaderboard & Genre Distribution */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Closer Leaderboard (7 cols) */}
-        <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-              <Award className="w-4 h-4 text-amber-500" />
-              <span>Sales Floor Closer Leaderboard</span>
-            </h3>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                  <th className="pb-2">Closer Persona</th>
-                  <th className="pb-2 text-center">Deals</th>
-                  <th className="pb-2 text-center">Pitch Calls</th>
-                  <th className="pb-2 text-center">Close Rate</th>
-                  <th className="pb-2 text-right">Revenue</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {[
-                  { name: "Daniel Craig", isYou: true, deals: 14, calls: 64, rate: "28.6%", rev: "$48,600", rank: 1 },
-                  { name: "David Miller", isYou: false, deals: 11, calls: 52, rate: "25.0%", rev: "$42,200", rank: 2 },
-                  { name: "Mark Davis", isYou: false, deals: 9, calls: 48, rate: "22.5%", rev: "$34,800", rank: 3 },
-                  { name: "Sarah Jenkins", isYou: false, deals: 7, calls: 38, rate: "21.2%", rev: "$28,400", rank: 4 },
-                ].map(rep => (
-                  <tr
-                    key={rep.name}
-                    className={`transition ${
-                      rep.isYou ? "bg-indigo-50/70 font-bold" : "hover:bg-slate-50/80"
-                    }`}
-                  >
-                    <td className="py-2.5 flex items-center gap-2">
-                      <span
-                        className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0 ${
-                          rep.rank === 1
-                            ? "bg-amber-400 text-amber-950"
-                            : rep.rank === 2
-                            ? "bg-slate-300 text-slate-800"
-                            : "bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        {rep.rank}
-                      </span>
-                      <span className="font-extrabold text-slate-900">{rep.name}</span>
-                      {rep.isYou && (
-                        <span className="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-indigo-600 text-white">
-                          YOU
+              {genreBreakdown.length === 0 ? (
+                <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 text-xs text-slate-500">
+                  No genre breakdown available for this timeframe yet.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {genreBreakdown.map((g) => (
+                    <div
+                      key={g.genre}
+                      className="p-3 rounded-2xl border border-slate-200 bg-slate-50 flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <div className="font-extrabold text-slate-900">{g.genre}</div>
+                        <span className="text-[10px] text-slate-500">
+                          {g.deals} won / {g.total} leads • Avg: {g.avg}
                         </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 text-center font-bold text-slate-800">{rep.deals}</td>
-                    <td className="py-2.5 text-center text-slate-600">{rep.calls}</td>
-                    <td className="py-2.5 text-center font-extrabold text-emerald-600">{rep.rate}</td>
-                    <td className="py-2.5 text-right font-black text-slate-900">{rep.rev}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Right: Genre Breakdown (5 cols) */}
-        <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs space-y-4">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-indigo-600" />
-              <span>Book Genres &amp; Deal Size</span>
-            </h3>
-          </div>
-
-          <div className="space-y-2.5">
-            {[
-              { genre: "Celebrity & Executive Memoirs", deals: 4, avg: "$4,550", rev: "$18,200", pct: "37.4%" },
-              { genre: "Business & Leadership Non-Fiction", deals: 4, avg: "$3,600", rev: "$14,400", pct: "29.6%" },
-              { genre: "Historical & Literary Fiction", deals: 2, avg: "$4,200", rev: "$8,400", pct: "17.3%" },
-              { genre: "Self-Help & Personal Growth", deals: 4, avg: "$1,900", rev: "$7,600", pct: "15.7%" },
-            ].map(g => (
-              <div key={g.genre} className="p-3 rounded-2xl border border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
-                <div>
-                  <div className="font-extrabold text-slate-900">{g.genre}</div>
-                  <span className="text-[10px] text-slate-500">{g.deals} contracts • Avg: {g.avg}</span>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-black text-emerald-950">${g.rev.toLocaleString()}</div>
+                        <span className="text-[10px] font-bold text-slate-400">{g.pct}</span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <div className="text-right">
-                  <div className="font-black text-emerald-950">{g.rev}</div>
-                  <span className="text-[10px] font-bold text-slate-400">{g.pct}</span>
-                </div>
-              </div>
-            ))}
+              )}
+            </div>
           </div>
-        </div>
-      </div>
-      </>
+        </>
       )}
     </div>
   );

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand, safeJsonParse } from "@/lib/accessControl";
 import { generateFilledContractPdf } from "@/lib/contractPdf";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
@@ -41,13 +42,15 @@ export async function POST(
       repPseudonym: overrideRepPseudonym,
     } = body;
 
-    let placeholders: ContractPlaceholderField[] = [];
-    try {
-      const parsed = JSON.parse(template.placeholdersJson || "[]");
-      if (Array.isArray(parsed)) placeholders = parsed;
-    } catch {}
+    const placeholders: ContractPlaceholderField[] = safeJsonParse<ContractPlaceholderField[]>(
+      template.placeholdersJson,
+      []
+    );
 
     const effectiveBrandId = brandId || template.brandId || undefined;
+    if (!(await canAccessBrand(sessionUser, effectiveBrandId, true))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
     const [brandRecord, userSetup, defaultSetup, brandPersona] = await Promise.all([
       effectiveBrandId
         ? prisma.brand.findUnique({ where: { id: effectiveBrandId } }).catch(() => null)
@@ -155,7 +158,7 @@ export async function POST(
         brandPersona?.brandEmail ||
         brandAccount?.fromEmail ||
         settings.defaultFromEmail ||
-        "consulting@apexpublishers.com";
+        "";
       const replyTo =
         setup?.repEmail ||
         brandPersona?.brandEmail ||

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessLead } from "@/lib/accessControl";
 import { resolveRepDisplayFromLabel } from "@/lib/repIdentity";
 import { apiErrorResponse } from "@/lib/apiError";
 import {
@@ -40,13 +41,19 @@ export async function GET(
         brandName: true,
         closerId: true,
         closerPersona: true,
+        pipelineStage: true,
       },
     });
 
-    if (lead) {
-      await syncEmailMessagesToInteractionsForLead(lead);
-      await syncChatSummariesToLeadInteractionsForLead(lead);
+    if (!lead) {
+      return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
     }
+    if (!(await canAccessLead(sessionUser, lead))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+    }
+
+    await syncEmailMessagesToInteractionsForLead(lead);
+    await syncChatSummariesToLeadInteractionsForLead(lead);
 
     const rawInteractions = await prisma.leadInteraction.findMany({
       where: { leadId: id, type: { not: "lifecycle" } },
@@ -88,6 +95,9 @@ export async function POST(
     const lead = await prisma.lead.findUnique({ where: { id } });
     if (!lead) {
       return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
+    }
+    if (!(await canAccessLead(sessionUser, lead))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
     }
 
     const body = await request.json();

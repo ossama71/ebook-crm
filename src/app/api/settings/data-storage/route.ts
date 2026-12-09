@@ -123,6 +123,28 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      // Snapshot current workspace users, brands & core settings before switching to BYO Postgres
+      const [
+        existingUsers,
+        existingBrands,
+        existingBrandConfigs,
+        existingBrandEmailAccounts,
+        existingChatSettings,
+        existingEmailSettings,
+        existingAiSettings,
+      ] = await Promise.all([
+        prisma.user.findMany().catch(() => []),
+        prisma.brand.findMany().catch(() => []),
+        prisma.brandChatConfig.findMany().catch(() => []),
+        prisma.brandEmailAccount.findMany().catch(() => []),
+        prisma.chatSettings.findUnique({ where: { id: "global-chat-settings" } }).catch(() => null),
+        prisma.emailSettings.findUnique({ where: { id: "global-email-settings" } }).catch(() => null),
+        prisma.aiSettings.findUnique({ where: { id: "global-ai-settings" } }).catch(() => null),
+      ]);
+
+      const previousDbMode = tenant.dbMode;
+      const previousDbUrl = tenant.encryptedDatabaseUrl;
+
       await disconnectTenantClient(tenantId);
       const updated = await updateTenant(tenantId, {
         dbMode: "byo_postgres",
@@ -133,38 +155,71 @@ export async function POST(req: NextRequest) {
         lastMigrationError: null,
       });
 
-      // Mirror currently logged-in owner account into the fresh BYO DB if missing so they never get locked out
+      // Migrate owner + staff + brands + settings into the fresh BYO DB (fail loudly & roll back if owner sync fails)
       try {
-        const currentUserRecord = await prisma.user.findUnique({ where: { id: sessionUser.id } });
-        if (currentUserRecord) {
-          const targetClient = await getPrismaForTenant(tenantId);
-          await runWithTenantStore({ tenantId, prismaClient: targetClient }, async () => {
+        const targetClient = await getPrismaForTenant(tenantId);
+        await runWithTenantStore({ tenantId, prismaClient: targetClient }, async () => {
+          const ownerRecord = existingUsers.find((u) => u.id === sessionUser.id);
+          if (ownerRecord) {
             const existsInNewDb = await targetClient.user.findUnique({
-              where: { loginEmail: currentUserRecord.loginEmail },
+              where: { id: ownerRecord.id },
             });
             if (!existsInNewDb) {
-              await targetClient.user.create({
-                data: {
-                  id: currentUserRecord.id,
-                  tenantId,
-                  realFullName: currentUserRecord.realFullName,
-                  username: currentUserRecord.username || undefined,
-                  loginEmail: currentUserRecord.loginEmail,
-                  passwordHash: currentUserRecord.passwordHash,
-                  role: "owner",
-                  approvalStatus: "approved",
-                  isActive: true,
-                  canReassignLeads: true,
-                  canDeleteLeads: true,
-                  canChat: true,
-                  maxConcurrentChats: currentUserRecord.maxConcurrentChats || 10,
-                },
-              });
+              await targetClient.user.create({ data: ownerRecord as any });
             }
-          });
-        }
-      } catch (err) {
-        console.warn("[DataStorage] Owner sync warning after BYO DB attach:", err);
+          }
+
+          for (const b of existingBrands) {
+            const exists = await targetClient.brand.findUnique({ where: { id: b.id } }).catch(() => null);
+            if (!exists) {
+              await targetClient.brand.create({ data: b as any }).catch(() => {});
+            }
+          }
+          for (const cfg of existingBrandConfigs) {
+            const exists = await targetClient.brandChatConfig.findUnique({ where: { id: cfg.id } }).catch(() => null);
+            if (!exists) {
+              await targetClient.brandChatConfig.create({ data: cfg as any }).catch(() => {});
+            }
+          }
+          for (const acc of existingBrandEmailAccounts) {
+            const exists = await targetClient.brandEmailAccount.findUnique({ where: { id: acc.id } }).catch(() => null);
+            if (!exists) {
+              await targetClient.brandEmailAccount.create({ data: acc as any }).catch(() => {});
+            }
+          }
+          for (const u of existingUsers) {
+            if (u.id === sessionUser.id) continue;
+            const exists = await targetClient.user.findUnique({ where: { id: u.id } }).catch(() => null);
+            if (!exists) {
+              await targetClient.user.create({ data: u as any }).catch(() => {});
+            }
+          }
+          if (existingChatSettings) {
+            const exists = await targetClient.chatSettings.findUnique({ where: { id: "global-chat-settings" } }).catch(() => null);
+            if (!exists) await targetClient.chatSettings.create({ data: existingChatSettings as any }).catch(() => {});
+          }
+          if (existingEmailSettings) {
+            const exists = await targetClient.emailSettings.findUnique({ where: { id: "global-email-settings" } }).catch(() => null);
+            if (!exists) await targetClient.emailSettings.create({ data: existingEmailSettings as any }).catch(() => {});
+          }
+          if (existingAiSettings) {
+            const exists = await targetClient.aiSettings.findUnique({ where: { id: "global-ai-settings" } }).catch(() => null);
+            if (!exists) await targetClient.aiSettings.create({ data: existingAiSettings as any }).catch(() => {});
+          }
+        });
+      } catch (syncErr) {
+        await disconnectTenantClient(tenantId);
+        await updateTenant(tenantId, {
+          dbMode: previousDbMode,
+          encryptedDatabaseUrl: previousDbUrl,
+        } as any).catch(() => {});
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Connected to database, but copying your owner account failed. Reverted to previous DB so you are not locked out.",
+          },
+          { status: 500 }
+        );
       }
 
       await logControlActivity({

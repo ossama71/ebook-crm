@@ -74,11 +74,11 @@ export function Navbar() {
       <div className="flex items-center gap-3">
         <Link href="/dashboard/employees" className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-sky-500 flex items-center justify-center shadow-md shadow-indigo-500/20 text-white font-bold text-xs">
-            OP
+            PF
           </div>
           <div>
             <span className="font-extrabold text-sm tracking-tight text-slate-900 block leading-none">
-              OmniPublish
+              PublishFlow
             </span>
             <span className="text-[10px] text-slate-500 font-medium">{agencyName}</span>
           </div>

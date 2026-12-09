@@ -130,7 +130,7 @@ const PROVIDER_PRESETS = [
   {
     id: "custom_smtp",
     name: "Custom SMTP Server",
-    host: "mail.apexpublishers.com",
+    host: "mail.yourbrand.com",
     port: 587,
     encryption: "starttls",
     badge: "cPanel / Private",
@@ -153,9 +153,9 @@ export function EmailSettingsTab() {
     smtpEncryption: "starttls",
     smtpUsername: "",
     smtpPassword: "",
-    defaultFromName: "Apex Ghostwriting Acquisitions",
-    defaultFromEmail: "consulting@apexpublishers.com",
-    defaultReplyToEmail: "ops@apexpublishers.com",
+    defaultFromName: "Acquisitions Desk",
+    defaultFromEmail: "",
+    defaultReplyToEmail: "",
     enableOpenTracking: true,
     enableClickTracking: true,
     enableUnsubscribeFooter: true,
@@ -294,7 +294,7 @@ export function EmailSettingsTab() {
           fromEmail,
           fromName,
           testRecipient: testRecipient.trim() || undefined,
-          brandName: selectedBrand?.name || "OmniPublishing CRM",
+          brandName: selectedBrand?.name || "PublishFlow",
         }),
       });
 
@@ -568,7 +568,7 @@ export function EmailSettingsTab() {
               type="text"
               value={settings.smtpUsername}
               onChange={e => setSettings({ ...settings, smtpUsername: e.target.value })}
-              placeholder="consulting@apexpublishers.com"
+              placeholder="hello@yourbrand.com"
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -607,7 +607,7 @@ export function EmailSettingsTab() {
               type="text"
               value={settings.defaultFromName}
               onChange={e => setSettings({ ...settings, defaultFromName: e.target.value })}
-              placeholder="Apex Ghostwriting Acquisitions"
+              placeholder="Acquisitions Desk"
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -618,7 +618,7 @@ export function EmailSettingsTab() {
               type="email"
               value={settings.defaultFromEmail}
               onChange={e => setSettings({ ...settings, defaultFromEmail: e.target.value })}
-              placeholder="consulting@apexpublishers.com"
+              placeholder="hello@yourbrand.com"
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -629,7 +629,7 @@ export function EmailSettingsTab() {
               type="email"
               value={settings.defaultReplyToEmail}
               onChange={e => setSettings({ ...settings, defaultReplyToEmail: e.target.value })}
-              placeholder="ops@apexpublishers.com"
+              placeholder="support@yourbrand.com"
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>

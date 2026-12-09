@@ -3,6 +3,16 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
 
+function safeParseStringArray(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function GET(req: NextRequest) {
   try {
     const sessionUser = await getSessionUser();
@@ -13,8 +23,10 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const statusFilter = searchParams.get("status") || "all";
 
-    // Build Prisma where clause
-    const whereClause: any = {};
+    // Build Prisma where clause (explicit tenantId filter as defense-in-depth)
+    const whereClause: any = {
+      tenantId: sessionUser.tenantId || "omni-tenant-01",
+    };
 
     if (statusFilter === "active") {
       whereClause.isActive = true;
@@ -26,21 +38,37 @@ export async function GET(req: NextRequest) {
       whereClause.approvalStatus = "pending";
     }
 
-    // Role-based visibility:
-    // If sales_lead, only view reps operating in the brands this team lead is assigned to lead
-    if (sessionUser.role === "sales_lead") {
-      const dbLead = await prisma.user.findUnique({ where: { id: sessionUser.id } });
-      const ledBrandIds: string[] = dbLead?.leadAssignedBrandIds
-        ? JSON.parse(dbLead.leadAssignedBrandIds)
-        : (dbLead?.assignedBrandIds ? JSON.parse(dbLead.assignedBrandIds) : []);
+    const isOwner = sessionUser.role === "owner";
+    const isSalesLead = sessionUser.role === "sales_lead";
 
-      // If lead manages specific brands, match users who have any overlapping brand or their primary brand
-      if (ledBrandIds.length > 0) {
+    // Role-based visibility:
+    // sales_lead sees staff in their led brands; junior reps/marketers see only approved active teammates in their shared brands (or self)
+    if (isSalesLead || !isOwner) {
+      const dbMe = await prisma.user.findUnique({ where: { id: sessionUser.id } });
+      const scopedBrandIds = isSalesLead
+        ? (safeParseStringArray(dbMe?.leadAssignedBrandIds).length > 0
+            ? safeParseStringArray(dbMe?.leadAssignedBrandIds)
+            : safeParseStringArray(dbMe?.assignedBrandIds))
+        : Array.from(
+            new Set([
+              ...(dbMe?.assignedBrandId ? [dbMe.assignedBrandId] : []),
+              ...safeParseStringArray(dbMe?.assignedBrandIds),
+            ])
+          );
+
+      if (!isOwner && !isSalesLead) {
+        whereClause.isActive = true;
+        whereClause.approvalStatus = "approved";
+      }
+
+      if (scopedBrandIds.length > 0) {
         whereClause.OR = [
           { id: sessionUser.id },
-          { assignedBrandId: { in: ledBrandIds } },
-          ...ledBrandIds.map(bId => ({ assignedBrandIds: { contains: bId } })),
+          { assignedBrandId: { in: scopedBrandIds } },
+          ...scopedBrandIds.map((bId) => ({ assignedBrandIds: { contains: bId } })),
         ];
+      } else if (!isSalesLead) {
+        whereClause.id = sessionUser.id;
       }
     }
 
@@ -51,7 +79,7 @@ export async function GET(req: NextRequest) {
         tenantId: true,
         realFullName: true,
         username: true,
-        loginEmail: true,
+        loginEmail: isOwner || isSalesLead,
         role: true,
         approvalStatus: true,
         isActive: true,
@@ -67,8 +95,8 @@ export async function GET(req: NextRequest) {
         canDeleteLeads: true,
         canChat: true,
         maxConcurrentChats: true,
-        monthlyDepositTarget: true,
-        monthlyLeadTarget: true,
+        monthlyDepositTarget: isOwner || isSalesLead,
+        monthlyLeadTarget: isOwner || isSalesLead,
         createdAt: true,
         brandPersonas: {
           select: {
@@ -80,10 +108,10 @@ export async function GET(req: NextRequest) {
             virtualPhoneDid: true,
             brandEmail: true,
             useCustomSmtp: true,
-            smtpHost: true,
-            smtpPort: true,
-            smtpEncryption: true,
-            smtpUsername: true,
+            smtpHost: isOwner,
+            smtpPort: isOwner,
+            smtpEncryption: isOwner,
+            smtpUsername: isOwner,
             isDefault: true,
             brand: {
               select: {
@@ -106,8 +134,8 @@ export async function GET(req: NextRequest) {
 
     const parsedUsers = users.map(u => ({
       ...u,
-      assignedBrandIds: u.assignedBrandIds ? JSON.parse(u.assignedBrandIds) : [],
-      leadAssignedBrandIds: u.leadAssignedBrandIds ? JSON.parse(u.leadAssignedBrandIds) : [],
+      assignedBrandIds: safeParseStringArray(u.assignedBrandIds),
+      leadAssignedBrandIds: safeParseStringArray(u.leadAssignedBrandIds),
       activeLeadsCount: u._count.assignedLeads,
     }));
 

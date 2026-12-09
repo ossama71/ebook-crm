@@ -7,6 +7,7 @@ export interface TenantAsyncStore {
 
 const globalForStore = globalThis as unknown as {
   __omniTenantAls?: AsyncLocalStorage<TenantAsyncStore>;
+  __omniGetCurrentTenantId?: () => string | undefined;
 };
 
 export const tenantAls: AsyncLocalStorage<TenantAsyncStore> =
@@ -15,6 +16,7 @@ export const tenantAls: AsyncLocalStorage<TenantAsyncStore> =
 if (!globalForStore.__omniTenantAls) {
   globalForStore.__omniTenantAls = tenantAls;
 }
+globalForStore.__omniGetCurrentTenantId = () => tenantAls.getStore()?.tenantId;
 
 export function getTenantStore(): TenantAsyncStore | undefined {
   return tenantAls.getStore();

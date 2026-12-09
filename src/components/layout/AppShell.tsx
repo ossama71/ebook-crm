@@ -78,6 +78,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const isDashboard = pathname.startsWith("/dashboard");
 
+  if (!isDashboard) {
+    return (
+      <div className="h-screen w-screen overflow-y-auto bg-slate-50 flex flex-col">
+        {children}
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-50 relative">
       {/* Top Instant Navigation Progress Bar */}
@@ -88,13 +96,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
 
       <Sidebar />
-      {isDashboard ? (
-        <DashboardTabsContainer pathname={pathname} fallbackChildren={children} />
-      ) : (
-        <main className="flex-1 h-full overflow-y-auto p-2.5 sm:p-3 md:p-3.5 bg-slate-50">
-          {children}
-        </main>
-      )}
+      <DashboardTabsContainer pathname={pathname} fallbackChildren={children} />
     </div>
   );
 }

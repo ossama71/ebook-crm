@@ -1,7 +1,12 @@
 import { PrismaClient } from "@prisma/client";
 import { PrismaClient as PgPrismaClient } from "@prisma/tenant-pg";
 import { getDecryptedTenantDatabaseUrl, getTenantById } from "./masterDb";
-import { ensureTenantSchemaUpToDate, invalidateVerifiedSchemaCache } from "./schemaMigrator";
+import {
+  ensureManagedTenantSchemaUpToDate,
+  ensureTenantSchemaUpToDate,
+  getManagedTenantSchemaName,
+  invalidateVerifiedSchemaCache,
+} from "./schemaMigrator";
 
 export class TenantSuspendedError extends Error {
   constructor(message = "This agency workspace is currently suspended. Please contact billing support.") {
@@ -50,12 +55,15 @@ if (!globalForTenantDb.__omniTenantDbCleanupStarted) {
   if (typeof timer.unref === "function") timer.unref();
 }
 
-export function normalizePostgresConnectionUrl(rawUrl: string): string {
+export function normalizePostgresConnectionUrl(rawUrl: string, schemaName?: string): string {
   const trimmed = String(rawUrl || "").trim();
   try {
     const u = new URL(trimmed);
     if (!u.searchParams.has("connection_limit")) {
       u.searchParams.set("connection_limit", "5");
+    }
+    if (schemaName) {
+      u.searchParams.set("schema", schemaName);
     }
     const isLocal =
       u.hostname === "localhost" || u.hostname === "127.0.0.1";
@@ -88,13 +96,111 @@ export function getDefaultPrismaClient(): PrismaClient {
   return globalForTenantDb.__omniDefaultClient as PrismaClient;
 }
 
+async function getIsolatedManagedClient(tenantId: string): Promise<PrismaClient> {
+  const envUrl = (process.env.DATABASE_URL || "").trim();
+  const isPostgres =
+    envUrl.startsWith("postgres://") || envUrl.startsWith("postgresql://");
+
+  if (!isPostgres || !tenantId || tenantId === "omni-tenant-01") {
+    return getDefaultPrismaClient();
+  }
+
+  const schemaName = getManagedTenantSchemaName(tenantId);
+  const migRes = await ensureManagedTenantSchemaUpToDate(envUrl, tenantId);
+  if (!migRes.success) {
+    throw new TenantDatabaseError(
+      migRes.error || "Unable to initialize isolated workspace schema."
+    );
+  }
+
+  const cacheKey = `managed:${tenantId}`;
+  const cached = tenantClientMap.get(cacheKey);
+  if (cached && cached.dbHash === schemaName) {
+    cached.lastUsedAt = Date.now();
+    return cached.client as PrismaClient;
+  }
+
+  if (cached) {
+    await cached.client?.$disconnect?.().catch(() => {});
+    tenantClientMap.delete(cacheKey);
+  }
+
+  if (tenantClientMap.size >= MAX_CACHED_CLIENTS) {
+    let oldestKey: string | null = null;
+    let oldestTime = Infinity;
+    for (const [k, v] of tenantClientMap.entries()) {
+      if (v.lastUsedAt < oldestTime) {
+        oldestTime = v.lastUsedAt;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey) {
+      const evicted = tenantClientMap.get(oldestKey);
+      tenantClientMap.delete(oldestKey);
+      evicted?.client?.$disconnect?.().catch(() => {});
+    }
+  }
+
+  const normalizedUrl = normalizePostgresConnectionUrl(envUrl, schemaName);
+  const pgClient = new PgPrismaClient({
+    datasources: { db: { url: normalizedUrl } },
+    log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
+  });
+
+  tenantClientMap.set(cacheKey, {
+    client: pgClient,
+    dbHash: schemaName,
+    lastUsedAt: Date.now(),
+  });
+
+  return pgClient as unknown as PrismaClient;
+}
+
 export async function disconnectTenantClient(tenantId: string): Promise<void> {
-  const existing = tenantClientMap.get(tenantId);
-  if (existing) {
-    tenantClientMap.delete(tenantId);
-    await existing.client?.$disconnect?.().catch(() => {});
+  for (const key of [tenantId, `managed:${tenantId}`]) {
+    const existing = tenantClientMap.get(key);
+    if (existing) {
+      tenantClientMap.delete(key);
+      await existing.client?.$disconnect?.().catch(() => {});
+    }
   }
   invalidateVerifiedSchemaCache(tenantId);
+  invalidateVerifiedSchemaCache(`managed:${tenantId}`);
+}
+
+export async function getProvisioningPrismaForTenant(tenantId: string): Promise<PrismaClient> {
+  const tenant = tenantId ? await getTenantById(tenantId).catch(() => null) : null;
+  if (!tenant) {
+    return getIsolatedManagedClient(tenantId);
+  }
+  if (tenant.dbMode === "byo_postgres" && tenant.encryptedDatabaseUrl) {
+    const rawDbUrl = getDecryptedTenantDatabaseUrl(tenant);
+    if (!rawDbUrl) {
+      throw new TenantDatabaseError("External database credentials could not be read.");
+    }
+    const migRes = await ensureTenantSchemaUpToDate(tenant, false);
+    if (!migRes.success) {
+      throw new TenantDatabaseError(migRes.error || "Unable to synchronize workspace database schema.");
+    }
+    const dbHash = tenant.encryptedDatabaseUrl;
+    const cached = tenantClientMap.get(tenant.id);
+    if (cached && cached.dbHash === dbHash) {
+      cached.lastUsedAt = Date.now();
+      return cached.client as PrismaClient;
+    }
+    const normalizedUrl = normalizePostgresConnectionUrl(rawDbUrl);
+    const pgClient = new PgPrismaClient({
+      datasources: { db: { url: normalizedUrl } },
+      log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
+    });
+    tenantClientMap.set(tenant.id, {
+      client: pgClient,
+      dbHash,
+      lastUsedAt: Date.now(),
+    });
+    return pgClient as unknown as PrismaClient;
+  }
+  return getIsolatedManagedClient(tenant.id);
 }
 
 export async function getPrismaForTenant(tenantId?: string | null): Promise<PrismaClient> {
@@ -123,7 +229,7 @@ export async function getPrismaForTenant(tenantId?: string | null): Promise<Pris
   }
 
   if (tenant.dbMode !== "byo_postgres" || !tenant.encryptedDatabaseUrl) {
-    return getDefaultPrismaClient();
+    return getIsolatedManagedClient(tenant.id);
   }
 
   const rawDbUrl = getDecryptedTenantDatabaseUrl(tenant);

@@ -24,7 +24,7 @@ interface CreateBrandModalProps {
 }
 
 export function CreateBrandModal({ isOpen, onClose }: CreateBrandModalProps) {
-  const { createBrand } = useAuth();
+  const { createBrand, currentUser } = useAuth();
 
   const [name, setName] = useState("");
   const [tagline, setTagline] = useState("");
@@ -132,14 +132,20 @@ export function CreateBrandModal({ isOpen, onClose }: CreateBrandModalProps) {
     }
   };
 
-  const testChatUrl = createdBrand ? `${origin}/chat-demo?brandId=${encodeURIComponent(createdBrand.id)}` : "";
+  const tenantAttr =
+    currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01"
+      ? currentUser.tenantId
+      : "";
+  const tenantQuery = tenantAttr ? `&tenant=${encodeURIComponent(tenantAttr)}` : "";
+
+  const testChatUrl = createdBrand ? `${origin}/chat-demo?brandId=${encodeURIComponent(createdBrand.id)}${tenantQuery}` : "";
 
   const scriptEmbedCode = createdBrand
-    ? `<!-- OmniFlow Live Chat Widget for ${createdBrand.name} -->\n<script \n  src="${origin}/embed/chat-widget.js" \n  data-brand-id="${createdBrand.id}" \n  data-color="${createdBrand.primaryColor}" \n  defer>\n</script>`
+    ? `<!-- PublishFlow Live Chat Widget for ${createdBrand.name} -->\n<script \n  src="${origin}/embed/chat-widget.js" \n  data-brand-id="${createdBrand.id}" \n  ${tenantAttr ? `data-tenant="${tenantAttr}" \n  ` : ""}data-color="${createdBrand.primaryColor}" \n  defer>\n</script>`
     : "";
 
   const iframeEmbedCode = createdBrand
-    ? `<!-- OmniFlow Embedded Live Chat for ${createdBrand.name} -->\n<iframe \n  src="${origin}/chat-demo?brandId=${encodeURIComponent(createdBrand.id)}&embedded=true" \n  width="100%" \n  height="640" \n  style="border: none; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);" \n  allow="clipboard-write">\n</iframe>`
+    ? `<!-- PublishFlow Embedded Live Chat for ${createdBrand.name} -->\n<iframe \n  src="${origin}/chat-demo?brandId=${encodeURIComponent(createdBrand.id)}&embedded=true${tenantQuery}" \n  width="100%" \n  height="640" \n  style="border: none; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);" \n  allow="microphone; autoplay; clipboard-write">\n</iframe>`
     : "";
 
   return (

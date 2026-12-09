@@ -1,6 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readFile } from "fs/promises";
-import path from "path";
 import { prisma } from "@/lib/prisma";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { getSessionUser } from "@/lib/auth";
@@ -8,10 +6,14 @@ import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
+import { readUploadedObject } from "@/lib/objectStorage";
 
 export async function POST(request: NextRequest) {
   try {
     const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
     const body = await request.json();
 
     const {
@@ -82,7 +84,7 @@ export async function POST(request: NextRequest) {
       if (b) resolvedBrandName = b.name;
     }
 
-    const finalBrandName = resolvedBrandName || "Apex Ghostwriting";
+    const finalBrandName = resolvedBrandName || "Publishing Desk";
 
     // Look up session rep's brand-specific persona & email for this brand
     const { settings, brandAccount, personaAccount } = await getActiveEmailSettings(
@@ -147,9 +149,15 @@ export async function POST(request: NextRequest) {
         smtpAttachments.push({ filename, content: Buffer.from(b64, "base64"), contentType: mime });
       } else if (typeof a.fileUrl === "string" && a.fileUrl.includes("/uploads/")) {
         try {
-          const safeFile = path.basename(a.fileUrl);
-          const diskBuf = await readFile(path.join(process.cwd(), "public", "uploads", safeFile));
-          smtpAttachments.push({ filename, content: diskBuf, contentType: a.type || undefined });
+          const cleanPath = a.fileUrl.split("?")[0];
+          const safeFile = cleanPath.split("/").pop() || "";
+          if (safeFile) {
+            const diskBuf = await readUploadedObject({
+              tenantId: sessionUser.tenantId,
+              fileName: safeFile,
+            });
+            smtpAttachments.push({ filename, content: diskBuf, contentType: a.type || undefined });
+          }
         } catch {
           // skip unreadable sample file without crashing whole send
         }

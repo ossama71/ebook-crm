@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessVisitor } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(
@@ -20,6 +21,7 @@ export async function GET(
         id: true,
         brandId: true,
         brandName: true,
+        assignedRepId: true,
         email: true,
         phone: true,
         authorName: true,
@@ -30,6 +32,9 @@ export async function GET(
 
     if (!currentVisitor) {
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
+    }
+    if (!(await canAccessVisitor(sessionUser, currentVisitor))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
     }
 
     const brandScopeFilter: any = currentVisitor.brandId

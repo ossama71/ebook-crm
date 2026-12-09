@@ -833,6 +833,7 @@ model ChatSettings {
   customBookCoverStatuses       String?
   customPurchaseIntentOptions   String?
   customPipelineStages          String?
+  crmSettingsJson               String?
 
   createdAt                     DateTime @default(now())
   updatedAt                     DateTime @updatedAt

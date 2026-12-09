@@ -196,7 +196,7 @@ export function SellerPersonaModal({ user, isOpen, onClose }: SellerPersonaModal
               </div>
               <p className="text-[11px] text-slate-600 flex items-center gap-1.5 font-medium">
                 <Building2 className="w-3 h-3 text-slate-400" />
-                <span>{currentBrand?.name || "Apex Publishing Hub"}</span>
+                <span>{currentBrand?.name || "Publishing Brand"}</span>
               </p>
               <div className="flex items-center gap-3 text-[10px] text-slate-500 pt-1 font-mono">
                 <span className="flex items-center gap-1">

@@ -68,8 +68,9 @@ export async function POST(req: NextRequest) {
       response.cookies.set(CONTROL_COOKIE_NAME, token, {
         httpOnly: true,
         sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
         path: "/",
-        maxAge: 60 * 60 * 24 * 7,
+        maxAge: 60 * 60 * 24,
       });
       return response;
     }
@@ -102,8 +103,9 @@ export async function POST(req: NextRequest) {
     response.cookies.set(CONTROL_COOKIE_NAME, token, {
       httpOnly: true,
       sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
       path: "/",
-      maxAge: 60 * 60 * 24 * 7,
+      maxAge: 60 * 60 * 24,
     });
     return response;
   } catch (error) {
@@ -116,6 +118,7 @@ export async function DELETE() {
   response.cookies.set(CONTROL_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: 0,
   });

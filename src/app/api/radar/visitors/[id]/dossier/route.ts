@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessVisitor } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 
 export async function POST(
@@ -21,6 +22,9 @@ export async function POST(
     if (!visitor) {
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
     }
+    if (!(await canAccessVisitor(sessionUser, visitor))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
 
     const body = await request.json();
     const { books, closerNotes } = body;
@@ -35,9 +39,10 @@ export async function POST(
       },
     });
 
-    // 2. If linked to an existing Lead, synchronize BookProject and Lead keyHurdleNote
+    // 2. If linked to an existing Lead, synchronize BookProject and Lead keyHurdleNote (scoped by brandId)
     const matchingLead = await prisma.lead.findFirst({
       where: {
+        ...(visitor.brandId ? { brandId: visitor.brandId } : {}),
         OR: [
           { visitorId: visitor.id },
           ...(visitor.email ? [{ emailAddress: visitor.email }] : []),

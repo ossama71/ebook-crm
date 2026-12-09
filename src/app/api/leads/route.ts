@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand, canAccessLead } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -44,7 +45,12 @@ export async function GET(request: NextRequest) {
       whereClause.OR = [
         { brandId: { in: allowedBrandIds } },
         { closerId: sessionUser.id },
-        { pipelineStage: "Cold Lead Pool" },
+        {
+          AND: [
+            { pipelineStage: "Cold Lead Pool" },
+            { OR: [{ brandId: { in: allowedBrandIds } }, { brandId: null }] },
+          ],
+        },
       ];
     }
 
@@ -132,26 +138,30 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Prospect / Lead full name is required" }, { status: 400 });
     }
 
-    // Resolve Brand
+    // Resolve Brand (case-insensitive across SQLite & Postgres)
     let brand = null;
     if (inputBrandId) {
       brand = await prisma.brand.findUnique({ where: { id: inputBrandId } });
     }
     if (!brand && targetBrand) {
-      brand = await prisma.brand.findFirst({
-        where: {
-          OR: [
-            { name: { contains: targetBrand } },
-            { id: targetBrand },
-          ],
-        },
-      });
+      const targetLower = String(targetBrand).trim().toLowerCase();
+      const allBrands = await prisma.brand.findMany();
+      brand =
+        allBrands.find(
+          (b) =>
+            b.id === targetBrand ||
+            b.name.toLowerCase() === targetLower ||
+            b.name.toLowerCase().includes(targetLower)
+        ) || null;
     }
     if (!brand) {
       brand = await prisma.brand.findFirst();
     }
 
     const resolvedBrandId = brand?.id || null;
+    if (!(await canAccessBrand(sessionUser, resolvedBrandId, true))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
     const resolvedBrandName = brand?.name || targetBrand || "Publishing Brand";
 
     // Format alternate contacts
@@ -282,6 +292,9 @@ export async function POST(request: NextRequest) {
         where: { id: inputLeadId },
       });
       if (existingLead) {
+        if (!(await canAccessLead(sessionUser, existingLead))) {
+          return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+        }
         if (Array.isArray(books)) {
           await prisma.bookProject.deleteMany({
             where: { leadId: inputLeadId },
@@ -376,7 +389,10 @@ export async function POST(request: NextRequest) {
 
           if (matchConditions.length > 0) {
             await prisma.liveVisitor.updateMany({
-              where: { OR: matchConditions },
+              where: {
+                ...(resolvedBrandId ? { brandId: resolvedBrandId } : {}),
+                OR: matchConditions,
+              },
               data: {
                 authorName: fullName.trim(),
                 ...(emailAddress?.trim() ? { email: emailAddress.trim() } : {}),
@@ -438,6 +454,7 @@ export async function POST(request: NextRequest) {
       ? await prisma.liveVisitor
           .findFirst({
             where: {
+              ...(resolvedBrandId ? { brandId: resolvedBrandId } : {}),
               OR: [
                 ...(emailAddress?.trim() ? [{ email: emailAddress.trim() }] : []),
                 ...(phoneNumber?.trim() ? [{ phone: phoneNumber.trim() }] : []),
@@ -596,7 +613,10 @@ export async function POST(request: NextRequest) {
 
       if (matchConditions.length > 0) {
         await prisma.liveVisitor.updateMany({
-          where: { OR: matchConditions },
+          where: {
+            ...(resolvedBrandId ? { brandId: resolvedBrandId } : {}),
+            OR: matchConditions,
+          },
           data: {
             authorName: fullName.trim(),
             ...(emailAddress?.trim() ? { email: emailAddress.trim() } : {}),

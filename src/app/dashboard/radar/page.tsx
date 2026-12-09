@@ -281,7 +281,8 @@ export default function RadarPage() {
     (currentUser?.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment"
       ? currentUser.westernPersonaName
       : null) ||
-    (isOwner ? "Ali Khan" : isLead ? "David Miller" : currentUser?.realFullName || "Senior Closer");
+    currentUser?.realFullName ||
+    "Sales Specialist";
 
   // Fetch visitors from PostgreSQL
   const fetchVisitors = useCallback(async () => {
@@ -624,15 +625,15 @@ export default function RadarPage() {
   const hasNewChatAlert = newChatsForCollapsedCount > 0;
 
   useEffect(() => {
-    const originalTitle = "Apex CRM - Real-Time Sales Radar";
+    const originalTitle = "PublishFlow — Sales Cockpit";
     if (totalUnreadMessages === 0 && !hasNewChatAlert) {
       document.title = originalTitle;
       return;
     }
 
     const notificationTitle = totalUnreadMessages > 0
-      ? `(${totalUnreadMessages}) New Message${totalUnreadMessages > 1 ? "s" : ""} | Apex CRM`
-      : `(●) New Inbound Chat | Apex CRM`;
+      ? `(${totalUnreadMessages}) New Message${totalUnreadMessages > 1 ? "s" : ""} | PublishFlow`
+      : `(●) New Inbound Chat | PublishFlow`;
 
     document.title = notificationTitle;
 
@@ -640,7 +641,7 @@ export default function RadarPage() {
     const interval = setInterval(() => {
       if (typeof document === "undefined") return;
       if (document.hidden) {
-        document.title = isAlt ? notificationTitle : `⚠️ New Activity | Apex CRM`;
+        document.title = isAlt ? notificationTitle : `⚠️ New Activity | PublishFlow`;
         isAlt = !isAlt;
       } else if (document.title !== notificationTitle) {
         document.title = notificationTitle;
@@ -1740,7 +1741,7 @@ export default function RadarPage() {
                         <li>Parallel split-view (up to 3 simultaneous chat windows)</li>
                         <li>Slash commands (<code className="text-indigo-600 font-mono font-bold">/</code>) for canned pitch scripts</li>
                         <li>Automated brand-aware pseudonym resolution</li>
-                        <li>1-Click Delaware NDA &amp; Stripe deposit generators</li>
+                        <li>1-Click brand NDA, contracts &amp; payment links</li>
                       </ul>
                     </div>
 

@@ -80,7 +80,7 @@ export async function createOrUpdateNotification(input: {
   }
 }
 
-let lastNotificationSyncMs = 0;
+const lastNotificationSyncByTenant = new Map<string, number>();
 
 /**
  * Periodic state-driven notification scanner:
@@ -89,11 +89,14 @@ let lastNotificationSyncMs = 0;
  * 3. Pending team account approvals (for Owner).
  */
 export async function syncSystemNotifications(force = false) {
+  const { getCurrentTenantId } = await import("@/lib/tenantContext");
+  const tenantKey = getCurrentTenantId() || "omni-tenant-01";
   const nowMs = Date.now();
-  if (!force && nowMs - lastNotificationSyncMs < 15_000) {
+  const lastSync = lastNotificationSyncByTenant.get(tenantKey) || 0;
+  if (!force && nowMs - lastSync < 15_000) {
     return;
   }
-  lastNotificationSyncMs = nowMs;
+  lastNotificationSyncByTenant.set(tenantKey, nowMs);
 
   try {
     const twoHoursMs = 2 * 60 * 60 * 1000;

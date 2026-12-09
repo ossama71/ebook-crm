@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getSessionUser } from "@/lib/auth";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -21,8 +22,18 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-webhook-secret") ||
       request.nextUrl.searchParams.get("secret");
 
-    if (providedSecret && settings?.inboundWebhookSecret && providedSecret !== settings.inboundWebhookSecret) {
-      return NextResponse.json({ success: false, error: "Invalid webhook secret" }, { status: 401 });
+    if (settings?.inboundWebhookSecret) {
+      if (!providedSecret || providedSecret !== settings.inboundWebhookSecret) {
+        return NextResponse.json({ success: false, error: "Invalid webhook secret" }, { status: 401 });
+      }
+    } else {
+      const sessionUser = await getSessionUser();
+      if (!sessionUser) {
+        return NextResponse.json(
+          { success: false, error: "Inbound webhook secret is not configured." },
+          { status: 403 }
+        );
+      }
     }
 
     const body = await request.json();
@@ -47,7 +58,7 @@ export async function POST(request: NextRequest) {
 
     // Match brand & rep persona from recipient address (`to`)
     let matchedBrandId: string | null = null;
-    let matchedBrandName = "Apex Ghostwriting";
+    let matchedBrandName = "Publishing Desk";
     let matchedPersona = "Acquisitions Team";
 
     if (recipientEmail) {

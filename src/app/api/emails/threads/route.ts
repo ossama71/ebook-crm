@@ -241,6 +241,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+
     const body = await request.json();
     const {
       authorName,
@@ -268,9 +273,9 @@ export async function POST(request: NextRequest) {
         authorName: authorName || authorEmail.split("@")[0],
         authorEmail,
         authorPhone: authorPhone || null,
-        brandName: brandName || "Apex Ghostwriting",
-        brandId: brandId || null,
-        closerPersona: closerPersona || "Daniel Craig",
+        brandName: brandName || sessionUser.assignedBrandName || "Publishing Desk",
+        brandId: brandId || sessionUser.assignedBrandId || null,
+        closerPersona: closerPersona || sessionUser.westernPersonaName || sessionUser.realFullName || "Sales Specialist",
         subject,
         snippet: snippet || "",
         folder: folder || "drafts",

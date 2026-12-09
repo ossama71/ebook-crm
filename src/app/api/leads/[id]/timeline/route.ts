@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessLead } from "@/lib/accessControl";
 import { TimelineEventItem } from "@/types/radar";
 import { resolveRepDisplayFromLabel } from "@/lib/repIdentity";
 import { syncChatSummariesToLeadInteractionsForLead } from "@/lib/chatSummarizer";
@@ -36,11 +37,17 @@ export async function GET(
         phoneNumber: true,
         brandId: true,
         brandName: true,
+        closerId: true,
+        pipelineStage: true,
       },
     });
-    if (baseLead) {
-      await syncChatSummariesToLeadInteractionsForLead(baseLead);
+    if (!baseLead) {
+      return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
     }
+    if (!(await canAccessLead(sessionUser, baseLead))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+    }
+    await syncChatSummariesToLeadInteractionsForLead(baseLead);
 
     const lead = await prisma.lead.findUnique({
       where: { id },

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 
 export async function GET(request: NextRequest) {
   const cid = request.nextUrl.searchParams.get("cid");
@@ -7,35 +8,37 @@ export async function GET(request: NextRequest) {
 
   if (lid) {
     try {
-      await prisma.lead.update({
-        where: { id: lid },
-        data: { emailOptOut: true },
-      });
-      await prisma.leadInteraction.create({
-        data: {
-          leadId: lid,
-          type: "email_received",
-          direction: "inbound",
-          channel: "Email",
-          summary: "Prospect Unsubscribed from Campaign Emails",
-          outcome: "Unsubscribed (1-Click)",
-          sentiment: "Cold / Uninterested / Price Blocked",
-          actorName: "System Tracker",
-          occurredAt: new Date(),
-        },
-      });
-      if (cid) {
-        await prisma.campaignExecutionLog.create({
+      await withResolvedTenant(request, async () => {
+        await prisma.lead.update({
+          where: { id: lid },
+          data: { emailOptOut: true },
+        });
+        await prisma.leadInteraction.create({
           data: {
-            campaignId: cid,
             leadId: lid,
-            channel: "email",
-            status: "unsubscribed",
-            outcome: "Prospect Unsubscribed",
+            type: "email_received",
+            direction: "inbound",
+            channel: "Email",
+            summary: "Prospect Unsubscribed from Campaign Emails",
+            outcome: "Unsubscribed (1-Click)",
+            sentiment: "Cold / Uninterested / Price Blocked",
             actorName: "System Tracker",
+            occurredAt: new Date(),
           },
         });
-      }
+        if (cid) {
+          await prisma.campaignExecutionLog.create({
+            data: {
+              campaignId: cid,
+              leadId: lid,
+              channel: "email",
+              status: "unsubscribed",
+              outcome: "Prospect Unsubscribed",
+              actorName: "System Tracker",
+            },
+          });
+        }
+      });
     } catch {
       // safe noop
     }

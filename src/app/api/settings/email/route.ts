@@ -3,8 +3,33 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
 
+function maskEmailSettings(s: any) {
+  if (!s) return s;
+  return {
+    ...s,
+    smtpPassword: s.smtpPassword ? "••••••••" : "",
+    hasSmtpPassword: Boolean(s.smtpPassword),
+    inboundWebhookSecret: s.inboundWebhookSecret ? "••••••••" : "",
+    hasInboundWebhookSecret: Boolean(s.inboundWebhookSecret),
+  };
+}
+
+function maskBrandEmailAccount(acc: any) {
+  if (!acc) return acc;
+  return {
+    ...acc,
+    smtpPassword: acc.smtpPassword ? "••••••••" : "",
+    hasSmtpPassword: Boolean(acc.smtpPassword),
+  };
+}
+
 export async function GET(request: NextRequest) {
   try {
+    const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+
     let settings = await prisma.emailSettings.findUnique({
       where: { id: "global-email-settings" },
     });
@@ -17,9 +42,9 @@ export async function GET(request: NextRequest) {
           smtpHost: "smtp.gmail.com",
           smtpPort: 587,
           smtpEncryption: "starttls",
-          defaultFromName: "Apex Ghostwriting Acquisitions",
-          defaultFromEmail: "consulting@apexpublishers.com",
-          defaultReplyToEmail: "ops@apexpublishers.com",
+          defaultFromName: "Acquisitions Desk",
+          defaultFromEmail: "",
+          defaultReplyToEmail: "",
         },
       });
     }
@@ -40,7 +65,7 @@ export async function GET(request: NextRequest) {
     const existingAccounts = await prisma.brandEmailAccount.findMany();
     const accountMap: Record<string, any> = {};
     for (const acc of existingAccounts) {
-      accountMap[acc.brandId] = acc;
+      accountMap[acc.brandId] = maskBrandEmailAccount(acc);
     }
 
     // Ensure all brands have a BrandEmailAccount
@@ -55,18 +80,18 @@ export async function GET(request: NextRequest) {
             fromName: `${b.name} Acquisitions`,
             replyToEmail: b.officialSupportEmail || `ops@${domain}`,
             spfRecord: "v=spf1 include:_spf.google.com ~all",
-            dkimRecord: "k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC3...",
-            isSpfVerified: true,
-            isDkimVerified: true,
+            dkimRecord: "",
+            isSpfVerified: false,
+            isDkimVerified: false,
           },
         });
-        accountMap[b.id] = newAcc;
+        accountMap[b.id] = maskBrandEmailAccount(newAcc);
       }
     }
 
     return NextResponse.json({
       success: true,
-      settings,
+      settings: maskEmailSettings(settings),
       brands,
       brandAccounts: accountMap,
     });
@@ -98,6 +123,12 @@ export async function PUT(request: NextRequest) {
         return NextResponse.json({ success: false, error: "brandId is required" }, { status: 400 });
       }
 
+      const existingBrandAcc = await prisma.brandEmailAccount.findUnique({ where: { brandId } });
+      const resolvedBrandPassword =
+        body.smtpPassword === "••••••••" || body.smtpPassword === undefined
+          ? existingBrandAcc?.smtpPassword || null
+          : body.smtpPassword || null;
+
       const updatedAccount = await prisma.brandEmailAccount.upsert({
         where: { brandId },
         update: {
@@ -109,7 +140,7 @@ export async function PUT(request: NextRequest) {
           smtpPort: body.smtpPort ? Number(body.smtpPort) : null,
           smtpEncryption: body.smtpEncryption || "starttls",
           smtpUsername: body.smtpUsername || null,
-          smtpPassword: body.smtpPassword || null,
+          smtpPassword: resolvedBrandPassword,
         },
         create: {
           brandId,
@@ -122,19 +153,27 @@ export async function PUT(request: NextRequest) {
           smtpPort: body.smtpPort ? Number(body.smtpPort) : null,
           smtpEncryption: body.smtpEncryption || "starttls",
           smtpUsername: body.smtpUsername || null,
-          smtpPassword: body.smtpPassword || null,
+          smtpPassword: body.smtpPassword === "••••••••" ? null : body.smtpPassword || null,
         },
       });
 
       return NextResponse.json({
         success: true,
         scope: "brand",
-        brandAccount: updatedAccount,
+        brandAccount: maskBrandEmailAccount(updatedAccount),
         message: "Brand email account saved successfully",
       });
     }
 
     // 2. UNIVERSAL SMTP & DELIVERABILITY SETTINGS UPDATE
+    const existingGlobal = await prisma.emailSettings.findUnique({
+      where: { id: "global-email-settings" },
+    });
+    const resolvedGlobalPassword =
+      body.smtpPassword === "••••••••" || body.smtpPassword === undefined
+        ? existingGlobal?.smtpPassword || null
+        : body.smtpPassword || null;
+
     const updated = await prisma.emailSettings.upsert({
       where: { id: "global-email-settings" },
       update: {
@@ -143,7 +182,7 @@ export async function PUT(request: NextRequest) {
         smtpPort: body.smtpPort ? Number(body.smtpPort) : 587,
         smtpEncryption: body.smtpEncryption,
         smtpUsername: body.smtpUsername,
-        smtpPassword: body.smtpPassword,
+        smtpPassword: resolvedGlobalPassword,
         defaultFromName: body.defaultFromName,
         defaultFromEmail: body.defaultFromEmail,
         defaultReplyToEmail: body.defaultReplyToEmail,
@@ -155,8 +194,23 @@ export async function PUT(request: NextRequest) {
       },
       create: {
         id: "global-email-settings",
-        ...body,
+        providerType: body.providerType || "google_workspace",
+        smtpHost: body.smtpHost || "smtp.gmail.com",
+        smtpPort: body.smtpPort ? Number(body.smtpPort) : 587,
+        smtpEncryption: body.smtpEncryption || "starttls",
+        smtpUsername: body.smtpUsername || null,
+        smtpPassword: body.smtpPassword === "••••••••" ? null : body.smtpPassword || null,
+        defaultFromName: body.defaultFromName || "Acquisitions Desk",
+        defaultFromEmail: body.defaultFromEmail || "",
+        defaultReplyToEmail: body.defaultReplyToEmail || "",
+        signatureHtml: body.signatureHtml || null,
       },
+    });
+
+    return NextResponse.json({
+      success: true,
+      settings: maskEmailSettings(updated),
+      message: "Email settings saved successfully",
     });
 
     return NextResponse.json({

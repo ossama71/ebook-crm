@@ -17,7 +17,7 @@ import {
   migratePostgresDatabase,
   testPostgresConnection,
 } from "@/lib/schemaMigrator";
-import { getDefaultPrismaClient, getPrismaForTenant } from "@/lib/tenantDb";
+import { getProvisioningPrismaForTenant } from "@/lib/tenantDb";
 import { runWithTenantStore } from "@/lib/tenantContext";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -152,7 +152,7 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      const client = cleanDbUrl ? await getPrismaForTenant(tenant.id) : getDefaultPrismaClient();
+      const client = await getProvisioningPrismaForTenant(tenant.id);
       const pwHash = await hashPassword(String(ownerPassword));
       await runWithTenantStore({ tenantId: tenant.id, prismaClient: client }, async () => {
         await client.user.upsert({

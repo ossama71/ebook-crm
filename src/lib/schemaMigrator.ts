@@ -106,7 +106,35 @@ export async function testPostgresConnection(rawUrl: string): Promise<{
   }
 }
 
-export async function migratePostgresDatabase(rawUrl: string): Promise<MigrationRunResult> {
+export function getManagedTenantSchemaName(tenantId: string): string {
+  const clean = String(tenantId || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return `t_${clean || "tenant"}`.slice(0, 60);
+}
+
+export async function dropManagedTenantSchema(rawUrl: string, tenantId: string): Promise<void> {
+  const clean = String(rawUrl || "").trim();
+  if (!clean.startsWith("postgres://") && !clean.startsWith("postgresql://")) return;
+  if (!tenantId || tenantId === "omni-tenant-01") return;
+  const schema = getManagedTenantSchemaName(tenantId);
+  const client = new Client(buildPgClientConfig(clean));
+  try {
+    await client.connect();
+    await client.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    verifiedSchemaCache.delete(tenantId);
+  } catch (err) {
+    console.warn(`[Schema Migrator] Failed dropping schema "${schema}":`, err);
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+export async function migratePostgresDatabase(
+  rawUrl: string,
+  targetSchema?: string
+): Promise<MigrationRunResult> {
   const clean = String(rawUrl || "").trim();
   if (!clean.startsWith("postgres://") && !clean.startsWith("postgresql://")) {
     return {
@@ -117,12 +145,23 @@ export async function migratePostgresDatabase(rawUrl: string): Promise<Migration
     };
   }
 
+  const safeSchema = targetSchema
+    ? targetSchema.toLowerCase().replace(/[^a-z0-9_]/g, "")
+    : "";
+
   const client = new Client(buildPgClientConfig(clean));
   const appliedNow: string[] = [];
 
   try {
     await client.connect();
-    await client.query("SELECT pg_advisory_lock(8842109)");
+    // Use per-schema advisory lock key so concurrent managed & BYO migrations never collide
+    const lockId = safeSchema ? 8842110 : 8842109;
+    await client.query(`SELECT pg_advisory_lock(${lockId})`);
+
+    if (safeSchema) {
+      await client.query(`CREATE SCHEMA IF NOT EXISTS "${safeSchema}"`);
+      await client.query(`SET search_path TO "${safeSchema}"`);
+    }
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS "_crm_migrations" (
@@ -141,6 +180,9 @@ export async function migratePostgresDatabase(rawUrl: string): Promise<Migration
       const sql = fs.readFileSync(sqlPath, "utf8");
       await client.query("BEGIN");
       try {
+        if (safeSchema) {
+          await client.query(`SET LOCAL search_path TO "${safeSchema}"`);
+        }
         await client.query(sql);
         await client.query(
           `INSERT INTO "_crm_migrations" ("version") VALUES ($1) ON CONFLICT ("version") DO NOTHING`,
@@ -171,8 +213,48 @@ export async function migratePostgresDatabase(rawUrl: string): Promise<Migration
       ),
     };
   } finally {
-    await client.query("SELECT pg_advisory_unlock(8842109)").catch(() => {});
+    const lockId = safeSchema ? 8842110 : 8842109;
+    await client.query(`SELECT pg_advisory_unlock(${lockId})`).catch(() => {});
     await client.end().catch(() => {});
+  }
+}
+
+export async function ensureManagedTenantSchemaUpToDate(
+  rawUrl: string,
+  tenantId: string
+): Promise<MigrationRunResult> {
+  if (!tenantId || tenantId === "omni-tenant-01") {
+    return {
+      success: true,
+      appliedVersions: [],
+      currentVersion: CURRENT_SCHEMA_VERSION,
+    };
+  }
+  const cacheKey = `managed:${tenantId}`;
+  if (verifiedSchemaCache.get(cacheKey) === CURRENT_SCHEMA_VERSION) {
+    return {
+      success: true,
+      appliedVersions: [],
+      currentVersion: CURRENT_SCHEMA_VERSION,
+    };
+  }
+  const inFlight = migrationLocks.get(cacheKey);
+  if (inFlight) return inFlight;
+
+  const job = (async () => {
+    const schema = getManagedTenantSchemaName(tenantId);
+    const res = await migratePostgresDatabase(rawUrl, schema);
+    if (res.success) {
+      verifiedSchemaCache.set(cacheKey, res.currentVersion);
+    }
+    return res;
+  })();
+
+  migrationLocks.set(cacheKey, job);
+  try {
+    return await job;
+  } finally {
+    migrationLocks.delete(cacheKey);
   }
 }
 

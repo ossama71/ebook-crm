@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessVisitor } from "@/lib/accessControl";
 import { resolveRelatedVisitorIds } from "@/lib/chatSummarizer";
 import { formatClientLocalTime } from "@/utils/timezoneWindow";
 import { formatRepWithRealName } from "@/utils/repDisplay";
@@ -28,6 +29,9 @@ export async function GET(
 
     if (!currentVisitor) {
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
+    }
+    if (!(await canAccessVisitor(sessionUser, currentVisitor as any))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
     }
 
     const linkedLead = resolvedLeadId

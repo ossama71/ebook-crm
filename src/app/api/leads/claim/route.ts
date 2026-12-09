@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { getAllowedBrandIds } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -74,9 +75,36 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 1. Update lead records in DB
+    // 1. Verify eligibility & update atomically (only unclaimed Cold Lead Pool leads within allowed brands)
+    const allowedBrands = await getAllowedBrandIds(sessionUser);
+    const claimWhere: any = {
+      id: { in: leadIds },
+      pipelineStage: "Cold Lead Pool",
+      closerId: null,
+    };
+    if (allowedBrands !== null) {
+      claimWhere.OR = [{ brandId: null }, { brandId: { in: allowedBrands } }];
+    }
+
+    const eligibleLeads = await prisma.lead.findMany({
+      where: claimWhere,
+      select: { id: true, authorName: true, brandName: true, brandId: true },
+    });
+
+    if (eligibleLeads.length === 0) {
+      return NextResponse.json(
+        { success: false, error: "Selected leads have already been claimed or belong to another brand." },
+        { status: 409 }
+      );
+    }
+
+    const eligibleIds = eligibleLeads.map((l) => l.id);
     const updateResult = await prisma.lead.updateMany({
-      where: { id: { in: leadIds } },
+      where: {
+        id: { in: eligibleIds },
+        pipelineStage: "Cold Lead Pool",
+        closerId: null,
+      },
       data: {
         pipelineStage: resolvedStage,
         campaignCategoryId: resolvedCategoryId,
@@ -86,11 +114,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    // 2. Fetch the updated leads to record claim interaction
-    const updatedLeads = await prisma.lead.findMany({
-      where: { id: { in: leadIds } },
-      select: { id: true, authorName: true, brandName: true, brandId: true },
-    });
+    const updatedLeads = eligibleLeads.slice(0, updateResult.count || eligibleLeads.length);
 
     const actorDisplayLabel = await resolveSessionActorLabel(
       sessionUser,

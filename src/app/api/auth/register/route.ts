@@ -13,7 +13,11 @@ import {
   normalizeUsername,
   sanitizeSlug,
 } from "@/lib/masterDb";
-import { getDefaultPrismaClient, getPrismaForTenant } from "@/lib/tenantDb";
+import {
+  getDefaultPrismaClient,
+  getPrismaForTenant,
+  getProvisioningPrismaForTenant,
+} from "@/lib/tenantDb";
 import { runWithTenantStore } from "@/lib/tenantContext";
 
 function isValidUsernameFormat(raw: string): boolean {
@@ -113,10 +117,11 @@ export async function POST(req: NextRequest) {
       });
 
       try {
-        return await runWithTenantStore({ tenantId: tenant.id, prismaClient: defaultClient }, async () => {
-          // Ensure shared default DB loginEmail stays collision-free even if two unverified applicants submit similar contact emails
+        const tenantClient = await getProvisioningPrismaForTenant(tenant.id);
+        return await runWithTenantStore({ tenantId: tenant.id, prismaClient: tenantClient }, async () => {
+          // Ensure loginEmail stays collision-free inside tenant DB
           let safeLoginEmail = trimmedEmail || `${cleanUsername}@${tenant.id}.local`;
-          const emailTaken = await defaultClient.user.findUnique({
+          const emailTaken = await tenantClient.user.findUnique({
             where: { loginEmail: safeLoginEmail },
             select: { id: true },
           });
@@ -125,7 +130,7 @@ export async function POST(req: NextRequest) {
           }
 
           const passwordHash = await hashPassword(String(password));
-          await defaultClient.user.create({
+          await tenantClient.user.create({
             data: {
               tenantId: tenant.id,
               realFullName: trimmedName,

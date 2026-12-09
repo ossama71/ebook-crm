@@ -7,7 +7,11 @@ import {
   updateTenant,
 } from "@/lib/masterDb";
 import { disconnectTenantClient } from "@/lib/tenantDb";
-import { migratePostgresDatabase, testPostgresConnection } from "@/lib/schemaMigrator";
+import {
+  dropManagedTenantSchema,
+  migratePostgresDatabase,
+  testPostgresConnection,
+} from "@/lib/schemaMigrator";
 import { apiErrorResponse } from "@/lib/apiError";
 
 export async function PATCH(
@@ -107,6 +111,9 @@ export async function DELETE(
     }
 
     await disconnectTenantClient(id);
+    if (existing.dbMode === "managed" && process.env.DATABASE_URL) {
+      await dropManagedTenantSchema(process.env.DATABASE_URL, id);
+    }
     await deleteTenant(id);
     await logControlActivity({
       tenantId: id,
