@@ -4,7 +4,7 @@ const next = require("next");
 const { WebSocketServer } = require("ws");
 
 const dev = process.env.NODE_ENV !== "production";
-const hostname = process.env.HOSTNAME || "localhost";
+const hostname = process.env.BIND_HOST || (dev ? "localhost" : "0.0.0.0");
 const port = parseInt(process.env.PORT || "3000", 10);
 const DEFAULT_TENANT_ID = "omni-tenant-01";
 const INTERNAL_CRON_SECRET = process.env.JWT_SECRET || "omnipublish-internal-cron";
@@ -645,8 +645,15 @@ app.prepare().then(() => {
     clearInterval(dailyMigrationInterval);
   });
 
-  server.listen(port, hostname, () => {
-    console.log(`> Apex Agency CRM ready on http://${hostname}:${port}`);
+  const onListening = () => {
+    console.log(`> PublishFlow ready on http://${hostname}:${port}`);
     console.log(`> Real-time WebSockets active on ws://${hostname}:${port}/api/ws`);
-  });
+  };
+
+  if (dev || process.env.BIND_HOST) {
+    server.listen(port, hostname, onListening);
+  } else {
+    // Bind dual-stack (:: / 0.0.0.0) in production so Railway IPv4 & IPv6 proxies both connect
+    server.listen(port, onListening);
+  }
 });
