@@ -28,23 +28,27 @@
   style.textContent = `
     #omniflow-widget-container {
       position: fixed;
-      ${position === "bottom-left" ? "left: 20px;" : "right: 20px;"}
-      bottom: 20px;
+      ${position === "bottom-left" ? "left: 16px;" : "right: 16px;"}
+      bottom: max(14px, env(safe-area-inset-bottom));
       z-index: 2147483640;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      box-sizing: border-box;
+    }
+    #omniflow-widget-container *, #omniflow-widget-container *::before, #omniflow-widget-container *::after {
+      box-sizing: border-box;
     }
     #omniflow-chat-btn {
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 12px 18px;
+      padding: 11px 16px;
       border-radius: 9999px;
       background-color: ${brandColor};
       color: #ffffff;
       font-size: 13px;
       font-weight: 700;
       cursor: pointer;
-      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.25), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.28), 0 8px 10px -6px rgba(0, 0, 0, 0.14);
       transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
       border: none;
       outline: none;
@@ -52,7 +56,7 @@
     #omniflow-chat-btn:hover {
       transform: scale(1.04);
       filter: brightness(1.08);
-      box-shadow: 0 14px 28px -4px rgba(0, 0, 0, 0.3);
+      box-shadow: 0 14px 28px -4px rgba(0, 0, 0, 0.32);
     }
     #omniflow-chat-btn:active {
       transform: scale(0.97);
@@ -60,20 +64,20 @@
     #omniflow-chat-window {
       display: none;
       position: fixed;
-      ${position === "bottom-left" ? "left: 20px;" : "right: 20px;"}
-      bottom: 78px;
-      width: 410px;
+      ${position === "bottom-left" ? "left: 16px;" : "right: 16px;"}
+      bottom: calc(max(14px, env(safe-area-inset-bottom)) + 56px);
+      width: 392px;
       max-width: calc(100vw - 32px);
-      height: 620px;
-      max-height: calc(100vh - 100px);
+      height: min(600px, calc(100dvh - 104px));
+      max-height: calc(100vh - 96px);
       border-radius: 20px;
-      box-shadow: 0 20px 45px -10px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.08);
+      box-shadow: 0 22px 48px -12px rgba(15, 23, 42, 0.38), 0 0 0 1px rgba(15, 23, 42, 0.08);
       overflow: hidden;
       z-index: 2147483645;
       background: #ffffff;
-      transition: opacity 0.25s ease, transform 0.25s ease;
+      transition: opacity 0.22s ease, transform 0.22s ease;
       opacity: 0;
-      transform: translateY(12px) scale(0.98);
+      transform: translateY(10px) scale(0.98);
     }
     #omniflow-chat-window.open {
       display: block;
@@ -86,16 +90,24 @@
       border: none;
       display: block;
     }
-    @media (max-width: 480px) {
+    @media (max-width: 640px) {
+      #omniflow-widget-container {
+        ${position === "bottom-left" ? "left: 12px;" : "right: 12px;"}
+        bottom: max(12px, env(safe-area-inset-bottom));
+      }
+      #omniflow-chat-btn {
+        padding: 10px 14px;
+        font-size: 12.5px;
+      }
       #omniflow-chat-window {
-        right: 0 !important;
-        left: 0 !important;
-        bottom: 0 !important;
-        width: 100vw !important;
-        max-width: 100vw !important;
-        height: 100vh !important;
-        max-height: 100vh !important;
-        border-radius: 0 !important;
+        left: 10px !important;
+        right: 10px !important;
+        width: auto !important;
+        max-width: none !important;
+        bottom: calc(max(12px, env(safe-area-inset-bottom)) + 52px) !important;
+        height: min(520px, calc(100dvh - 108px)) !important;
+        max-height: calc(100vh - 100px) !important;
+        border-radius: 18px !important;
       }
     }
   `;
@@ -152,11 +164,18 @@
   });
 
   window.addEventListener("message", function (event) {
-    if (event.data && event.data.type === "omniflow:incoming_call") {
+    if (!event.data) return;
+    if (event.data.type === "omniflow:incoming_call") {
       if (!isOpen) {
         isOpen = true;
         windowEl.classList.add("open");
         btn.innerHTML = closeIconHtml;
+      }
+    } else if (event.data.type === "omniflow:close_widget") {
+      if (isOpen) {
+        isOpen = false;
+        windowEl.classList.remove("open");
+        btn.innerHTML = chatIconHtml;
       }
     }
   });

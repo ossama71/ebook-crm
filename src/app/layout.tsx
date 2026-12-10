@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { ToastProvider } from "@/context/ToastContext";
 import { AuthProvider } from "@/context/AuthContext";
@@ -9,6 +9,12 @@ import { RadarNotificationProvider } from "@/context/RadarNotificationContext";
 import { AppShell } from "@/components/layout/AppShell";
 
 import { SAAS_NAME, SAAS_SLOGAN } from "@/lib/branding";
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
 
 export const metadata: Metadata = {
   title: `${SAAS_NAME} — ${SAAS_SLOGAN}`,
@@ -23,7 +29,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="h-full">
-      <body className="bg-slate-50 text-slate-900 h-screen overflow-hidden flex flex-col antialiased">
+      <body className="bg-slate-50 text-slate-900 h-[100dvh] overflow-hidden flex flex-col antialiased">
         <ToastProvider>
           <AuthProvider>
             <RealtimeProvider>

@@ -1306,8 +1306,8 @@ export default function ChatDemoPage() {
     <div
       className={
         isEmbedded
-          ? "h-screen w-screen bg-white text-slate-900 flex flex-col overflow-hidden p-0 m-0"
-          : "h-screen w-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 flex flex-col items-center justify-center p-0 sm:p-4 md:p-6 overflow-hidden relative"
+          ? "h-[100dvh] w-full bg-white text-slate-900 flex flex-col overflow-hidden p-0 m-0"
+          : "h-[100dvh] w-full bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 flex flex-col items-center justify-center p-0 sm:p-4 md:p-6 overflow-hidden relative"
       }
     >
       {/* Decorative ambient lighting (standalone mode only) */}
@@ -1325,52 +1325,52 @@ export default function ChatDemoPage() {
       <div
         className={
           isEmbedded
-            ? "flex-1 flex flex-col h-full w-full overflow-hidden"
-            : "relative z-10 w-full max-w-2xl h-full sm:h-[90vh] sm:max-h-[760px] bg-white text-slate-900 sm:rounded-3xl shadow-2xl border border-slate-800/30 sm:border-slate-800/50 flex flex-col overflow-hidden"
+            ? "flex-1 flex flex-col h-full w-full min-h-0 overflow-hidden"
+            : "relative z-10 w-full max-w-2xl h-full sm:h-[90dvh] sm:max-h-[760px] bg-white text-slate-900 sm:rounded-3xl shadow-2xl border border-slate-800/30 sm:border-slate-800/50 flex flex-col min-h-0 overflow-hidden"
         }
       >
         {/* Sleek Branded Header */}
         <div
-          className="px-4 sm:px-5 py-3.5 flex items-center justify-between shrink-0 shadow-xs border-b border-white/10"
+          className="px-3 sm:px-5 py-2.5 sm:py-3.5 flex items-center justify-between gap-2 shrink-0 shadow-xs border-b border-white/10"
           style={{
             background: `linear-gradient(135deg, #0f172a 0%, #1e293b 100%)`,
           }}
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             {/* Brand Logo / Initial Emblem */}
             <div className="relative shrink-0">
               <div
-                className="w-10 h-10 rounded-2xl flex items-center justify-center text-white font-black text-sm shadow-md ring-2 ring-white/10"
+                className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl flex items-center justify-center text-white font-black text-xs sm:text-sm shadow-md ring-2 ring-white/10"
                 style={{ backgroundColor: brandThemeColor }}
               >
                 {activeBrand.name ? activeBrand.name.slice(0, 1).toUpperCase() : "P"}
               </div>
-              <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-slate-900" />
+              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-emerald-500 ring-2 ring-slate-900" />
             </div>
 
             {/* Brand Title & Desk Status */}
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h2 className="font-extrabold text-sm sm:text-base text-white tracking-tight truncate">
+              <div className="flex items-center gap-1">
+                <h2 className="font-extrabold text-xs sm:text-base text-white tracking-tight truncate">
                   {activeBrand.name}
                 </h2>
                 <CheckCircle2 className="w-3.5 h-3.5 text-sky-400 fill-sky-400/20 shrink-0" />
               </div>
-              <p className="text-[11px] text-slate-300 flex items-center gap-1.5 truncate mt-0.5">
+              <p className="text-[10px] sm:text-[11px] text-slate-300 flex items-center gap-1.5 truncate mt-0.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                 <span className="truncate">
                   {assignedRep
-                    ? `Connected with ${assignedRep}`
-                    : "Official Editorial & Admissions Desk"}
+                    ? `With ${assignedRep}`
+                    : "Publishing Desk"}
                 </span>
-                <span className="text-slate-500">•</span>
-                <span className="text-slate-400 text-[10px]">Online</span>
+                <span className="hidden sm:inline text-slate-500">•</span>
+                <span className="hidden sm:inline text-slate-400 text-[10px]">Online</span>
               </p>
             </div>
           </div>
 
           {/* Header Action Tools */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {/* Reference Ticket Badge */}
             {referenceNumber && (
               <button
@@ -1383,7 +1383,7 @@ export default function ChatDemoPage() {
                   }
                 }}
                 title="Click to copy your Consultation Ticket Reference"
-                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 border border-white/15 text-xs font-mono font-bold transition flex items-center gap-1 cursor-pointer"
+                className="hidden sm:flex px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 border border-white/15 text-xs font-mono font-bold transition items-center gap-1 cursor-pointer"
               >
                 <span>{referenceNumber}</span>
                 {copiedRef ? (
@@ -1399,9 +1399,9 @@ export default function ChatDemoPage() {
               type="button"
               onClick={() => setShowEmailModal(true)}
               title="Email me this consultation transcript"
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-300 hover:text-white transition cursor-pointer"
+              className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/10 hover:bg-white/15 text-slate-300 hover:text-white transition cursor-pointer"
             >
-              <Mail className="w-4 h-4" />
+              <Mail className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
 
             {/* CSAT Survey Action */}
@@ -1409,10 +1409,27 @@ export default function ChatDemoPage() {
               type="button"
               onClick={() => setShowCsatModal(true)}
               title="Rate this consultation"
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-yellow-400 transition cursor-pointer"
+              className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/10 hover:bg-white/15 text-yellow-400 transition cursor-pointer"
             >
-              <Star className="w-4 h-4 fill-yellow-400/30 text-yellow-400" />
+              <Star className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-yellow-400/30 text-yellow-400" />
             </button>
+
+            {/* Embedded Close Action (Always visible in top-right) */}
+            {isEmbedded && (
+              <button
+                type="button"
+                aria-label="Close chat"
+                title="Close chat"
+                onClick={() => {
+                  try {
+                    window.parent.postMessage({ type: "omniflow:close_widget" }, "*");
+                  } catch {}
+                }}
+                className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/15 hover:bg-rose-500/80 text-white transition cursor-pointer ml-0.5"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -1601,7 +1618,7 @@ export default function ChatDemoPage() {
                   value={offlineName}
                   onChange={(e) => setOfflineName(e.target.value)}
                   placeholder="e.g. Stephen King"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-slate-500"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
 
@@ -1615,7 +1632,7 @@ export default function ChatDemoPage() {
                   value={offlineEmail}
                   onChange={(e) => setOfflineEmail(e.target.value)}
                   placeholder="author@example.com"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-slate-500"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
 
@@ -1629,7 +1646,7 @@ export default function ChatDemoPage() {
                   value={offlineInquiryText}
                   onChange={(e) => setOfflineInquiryText(e.target.value)}
                   placeholder="Tell us about your genre, target word count, and publishing timeline..."
-                  className="w-full p-2.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-slate-500"
+                  className="w-full p-2.5 rounded-xl border border-slate-300 text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
 
@@ -1658,12 +1675,12 @@ export default function ChatDemoPage() {
           /* LIVE ACTIVE CHAT VIEW */
           <>
             {/* Scrollable Conversation Stream */}
-            <div className="flex-1 p-4 sm:p-5 overflow-y-auto bg-slate-50 space-y-3.5 chat-scrollbar">
+            <div className="flex-1 min-h-0 p-3 sm:p-5 overflow-y-auto bg-slate-50 space-y-3 sm:space-y-3.5 chat-scrollbar">
               {/* Branded Welcome Card */}
               {deduplicatedMessages.length === 0 ? (
-                <div className="py-8 px-4 text-center space-y-3.5 animate-in fade-in">
+                <div className="py-4 sm:py-8 px-3 sm:px-4 text-center space-y-3 animate-in fade-in">
                   <div
-                    className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-white shadow-lg font-black text-lg"
+                    className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl mx-auto flex items-center justify-center text-white shadow-lg font-black text-base sm:text-lg"
                     style={{ backgroundColor: brandThemeColor }}
                   >
                     {activeBrand.name.slice(0, 1).toUpperCase()}
@@ -1674,18 +1691,18 @@ export default function ChatDemoPage() {
                     </h3>
                     <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
                       Our publishing consultants and editorial team are online. Send us a message
-                      below to discuss your book ghostwriting, editing, or global distribution.
+                      below to discuss your project.
                     </p>
                   </div>
 
                   {/* Interactive Quick-Start Chips */}
-                  <div className="pt-2 flex flex-wrap items-center justify-center gap-2 max-w-md mx-auto">
+                  <div className="pt-1 sm:pt-2 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 max-w-md mx-auto">
                     {quickPrompts.map((prompt) => (
                       <button
                         key={prompt}
                         type="button"
                         onClick={() => handleQuickPrompt(prompt)}
-                        className="text-[11px] px-3.5 py-1.5 rounded-full bg-white hover:bg-slate-100 text-slate-700 font-semibold transition border border-slate-200 cursor-pointer shadow-2xs hover:border-slate-300"
+                        className="text-[11px] px-3 py-1.5 rounded-full bg-white hover:bg-slate-100 text-slate-700 font-semibold transition border border-slate-200 cursor-pointer shadow-2xs hover:border-slate-300"
                       >
                         {prompt}
                       </button>
@@ -1883,14 +1900,14 @@ export default function ChatDemoPage() {
             </div>
 
             {/* Bottom Message Input Box */}
-            <div className="p-3 sm:p-3.5 bg-white border-t border-slate-200">
+            <div className="p-2.5 sm:p-3.5 bg-white border-t border-slate-200 shrink-0">
               <form onSubmit={handleSendMessage} className="flex items-center gap-2">
                 <input
                   type="text"
                   value={inputText}
                   onChange={handleInputChange}
-                  placeholder={`Write your message to ${activeBrand.name}...`}
-                  className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-300 focus:bg-white transition"
+                  placeholder={`Message ${activeBrand.name}...`}
+                  className="flex-1 min-w-0 px-3.5 py-2 sm:py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-base sm:text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-300 focus:bg-white transition"
                 />
 
                 <button
@@ -1906,10 +1923,10 @@ export default function ChatDemoPage() {
               </form>
 
               {/* Discreet Trust Footer */}
-              <div className="mt-2 text-center text-[10px] text-slate-400 font-medium flex items-center justify-center gap-1.5">
-                <Shield className="w-3 h-3 text-slate-400" />
-                <span>
-                  {`256-bit SSL Encrypted • Official ${activeBrand.name} Admissions Desk`}
+              <div className="mt-1.5 sm:mt-2 text-center text-[10px] text-slate-400 font-medium flex items-center justify-center gap-1.5">
+                <Shield className="w-3 h-3 text-slate-400 shrink-0" />
+                <span className="truncate">
+                  {`256-bit SSL Encrypted • ${activeBrand.name}`}
                 </span>
               </div>
             </div>
@@ -1956,7 +1973,7 @@ export default function ChatDemoPage() {
               value={csatComment}
               onChange={(e) => setCsatComment(e.target.value)}
               placeholder="Optional: How can our editorial team assist you better?"
-              className="w-full p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-yellow-500"
+              className="w-full p-3 rounded-xl border border-slate-200 bg-slate-50 text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-yellow-500"
             />
 
             <div className="flex items-center gap-2">
@@ -2005,7 +2022,7 @@ export default function ChatDemoPage() {
                   value={transcriptEmail}
                   onChange={(e) => setTranscriptEmail(e.target.value)}
                   placeholder="author@example.com"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
