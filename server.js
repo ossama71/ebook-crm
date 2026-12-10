@@ -1,8 +1,13 @@
 const http = require("http");
 const { parse } = require("url");
+const { AsyncLocalStorage } = require("async_hooks");
 const next = require("next");
 const { WebSocketServer } = require("ws");
 const { jwtVerify } = require("jose");
+
+if (!globalThis.__omniTenantAls) {
+  globalThis.__omniTenantAls = new AsyncLocalStorage();
+}
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.BIND_HOST || (dev ? "localhost" : "0.0.0.0");
@@ -600,7 +605,10 @@ const hub = globalThis.__apexWsHub;
 app.prepare().then(() => {
   const server = http.createServer((req, res) => {
     const parsedUrl = parse(req.url, true);
-    handle(req, res, parsedUrl);
+    const reqTenantStore = { tenantId: "", prismaClient: null };
+    globalThis.__omniTenantAls.run(reqTenantStore, () => {
+      handle(req, res, parsedUrl);
+    });
   });
 
   const wss = new WebSocketServer({ noServer: true });

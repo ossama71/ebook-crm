@@ -16,18 +16,24 @@ export const tenantAls: AsyncLocalStorage<TenantAsyncStore> =
 if (!globalForStore.__omniTenantAls) {
   globalForStore.__omniTenantAls = tenantAls;
 }
-globalForStore.__omniGetCurrentTenantId = () => tenantAls.getStore()?.tenantId;
+globalForStore.__omniGetCurrentTenantId = () => tenantAls.getStore()?.tenantId || undefined;
 
 export function getTenantStore(): TenantAsyncStore | undefined {
   return tenantAls.getStore();
 }
 
 export function getCurrentTenantId(): string | undefined {
-  return tenantAls.getStore()?.tenantId;
+  return tenantAls.getStore()?.tenantId || undefined;
 }
 
 export function enterTenantStore(store: TenantAsyncStore): void {
-  tenantAls.enterWith(store);
+  const existing = tenantAls.getStore();
+  if (existing) {
+    existing.tenantId = store.tenantId;
+    existing.prismaClient = store.prismaClient;
+  } else {
+    tenantAls.enterWith(store);
+  }
 }
 
 export async function runWithTenantStore<T>(

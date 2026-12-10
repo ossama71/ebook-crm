@@ -56,7 +56,7 @@ export async function withResolvedTenant<T>(
       ? identifierOrReq.trim()
       : extractTenantIdentifier(identifierOrReq);
 
-  if (existingStore && (!explicitId || existingStore.tenantId === explicitId)) {
+  if (existingStore?.prismaClient && (!explicitId || existingStore.tenantId === explicitId)) {
     return fn(existingStore.tenantId);
   }
 
