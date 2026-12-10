@@ -177,7 +177,8 @@
       color: #0f172a;
     }
     #omniflow-chat-window {
-      display: none;
+      visibility: hidden;
+      pointer-events: none;
       position: fixed;
       ${position === "bottom-left" ? "left: 16px;" : "right: 16px;"}
       bottom: calc(max(14px, env(safe-area-inset-bottom)) + 56px);
@@ -190,12 +191,13 @@
       overflow: hidden;
       z-index: 2147483645;
       background: #ffffff;
-      transition: opacity 0.22s ease, transform 0.22s ease;
+      transition: opacity 0.22s ease, transform 0.22s ease, visibility 0.22s ease;
       opacity: 0;
       transform: translateY(10px) scale(0.98);
     }
     #omniflow-chat-window.open {
-      display: block;
+      visibility: visible;
+      pointer-events: auto;
       opacity: 1;
       transform: translateY(0) scale(1);
     }

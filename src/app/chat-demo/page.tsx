@@ -247,6 +247,7 @@ export default function ChatDemoPage() {
   const visitorIdRef = useRef<string>(visitorId);
   visitorIdRef.current = visitorId;
   const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
+  const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const isWidgetOpenRef = useRef<boolean>(!isEmbedded);
   const [pokeNotice, setPokeNotice] = useState<string | null>(null);
 
@@ -427,6 +428,12 @@ export default function ChatDemoPage() {
             persistContactInfo(data.visitor.authorName, data.visitor.email, data.visitor.phone, effectiveBrandId);
           }
           if (Array.isArray(data.messages)) {
+            data.messages.forEach((m: PublicMessage) => {
+              if (m.id) {
+                seenMsgIdsRef.current.add(m.id);
+                notifiedMsgIdsRef.current.add(m.id);
+              }
+            });
             setMessages(data.messages);
           }
           setReferenceNumber(data.visitor?.referenceNumber || data.referenceNumber || null);
@@ -474,6 +481,7 @@ export default function ChatDemoPage() {
             msgs.forEach((m) => {
               if (m.id) {
                 knownMsgIds.add(m.id);
+                seenMsgIdsRef.current.add(m.id);
                 notifiedMsgIdsRef.current.add(m.id);
               }
             });
@@ -482,6 +490,7 @@ export default function ChatDemoPage() {
             msgs.forEach((m) => {
               if (m.id && !knownMsgIds.has(m.id)) {
                 knownMsgIds.add(m.id);
+                seenMsgIdsRef.current.add(m.id);
                 if (m.senderType !== "author" && m.senderType !== "system") {
                   notifyParentOfRepMessage(m);
                 }
@@ -631,12 +640,13 @@ export default function ChatDemoPage() {
                 timestamp: newMsg.timestamp || "Just now",
                 fileAttachment: newMsg.fileAttachment,
               };
-              let isNewMessage = false;
-              setMessages((prev) => {
-                if (prev.some((m) => m.id === newMsg.id)) return prev;
-                isNewMessage = true;
-                return [...prev, formattedNew];
-              });
+              const isNewMessage = !newMsg.id || !seenMsgIdsRef.current.has(newMsg.id);
+              if (newMsg.id) {
+                seenMsgIdsRef.current.add(newMsg.id);
+              }
+              setMessages((prev) =>
+                prev.some((m) => m.id === newMsg.id) ? prev : [...prev, formattedNew]
+              );
               if (
                 isNewMessage &&
                 newMsg.senderType !== "author" &&
