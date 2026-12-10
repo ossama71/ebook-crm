@@ -32,15 +32,12 @@ import {
   RefreshCw,
   CheckCircle2,
   Loader2,
-  Link2,
-  Check,
 } from "lucide-react";
 
 export default function EmployeesPage() {
   const {
     users,
     currentUser,
-    agencyName,
     toggleUserStatus,
     rejectEmployee,
     brands,
@@ -49,8 +46,6 @@ export default function EmployeesPage() {
     isAuthLoaded,
   } = useAuth();
   const toast = useToast();
-
-  const [copiedInvite, setCopiedInvite] = useState(false);
 
   useEffect(() => {
     refreshEmployees();
@@ -226,27 +221,7 @@ export default function EmployeesPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {isOwner && (
-            <button
-              type="button"
-              onClick={() => {
-                const companyIdentifier = currentUser?.tenantSlug || agencyName || "";
-                const url = `${window.location.origin}/login?tab=signup&company=${encodeURIComponent(
-                  companyIdentifier
-                )}`;
-                navigator.clipboard?.writeText(url);
-                setCopiedInvite(true);
-                toast.success(`Team Join Link copied! Share it or tell staff to enter Company Name: "${agencyName}"`);
-                setTimeout(() => setCopiedInvite(false), 2500);
-              }}
-              className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-              title={`Copy Join Team Link for ${agencyName}`}
-            >
-              {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Link2 className="w-3.5 h-3.5" />}
-              <span>{copiedInvite ? "Join Link Copied" : "Copy Team Join Link"}</span>
-            </button>
-          )}
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={async () => {
