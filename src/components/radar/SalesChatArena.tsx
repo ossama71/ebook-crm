@@ -92,6 +92,7 @@ import {
   Mic,
   MicOff,
   Volume2,
+  BellRing,
 } from "lucide-react";
 
 interface SalesChatArenaProps {
@@ -889,6 +890,50 @@ export function SalesChatArena({
               {actionNotice}
             </span>
           )}
+
+          {/* Direct Poke / Pop Widget Button (Nudge Visitor on Website) */}
+          {(() => {
+            const isVisOnline = livePresence?.isOnline !== undefined ? livePresence.isOnline : visitor.isOnline;
+            const pokeDisabled = !canChat || !isVisOnline;
+            return (
+              <button
+                type="button"
+                disabled={pokeDisabled}
+                onClick={() => {
+                  const latestRepMessage = [...messages]
+                    .reverse()
+                    .find((m) => m.senderType === "rep" && (m.content || "").trim())?.content;
+                  emit(
+                    "chat:poke",
+                    {
+                      senderName: currentPersona || currentUser?.westernPersonaName || "Publishing Specialist",
+                      message:
+                        latestRepMessage ||
+                        "Hi! Just checking in — tap here to chat with me right away.",
+                      autoOpen: true,
+                    },
+                    `visitor_${visitor.id}`
+                  );
+                  showNotice("Poked visitor widget!");
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold transition ${
+                  pokeDisabled
+                    ? "bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed"
+                    : "bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800 cursor-pointer shadow-2xs"
+                }`}
+                title={
+                  pokeDisabled
+                    ? !canChat
+                      ? "Join chat first to poke visitor"
+                      : "Visitor is offline"
+                    : `Poke & pop up chat widget for ${displayName}`
+                }
+              >
+                <BellRing className="w-3 h-3" />
+                {!isCompactMode && <span>Poke</span>}
+              </button>
+            );
+          })()}
 
           {/* Direct Online Voice Call Button (WebRTC Browser Call) */}
           {(() => {

@@ -246,6 +246,9 @@ export default function ChatDemoPage() {
   const [isLandingComplete, setIsLandingComplete] = useState<boolean>(false);
   const visitorIdRef = useRef<string>(visitorId);
   visitorIdRef.current = visitorId;
+  const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
+  const isWidgetOpenRef = useRef<boolean>(!isEmbedded);
+  const [pokeNotice, setPokeNotice] = useState<string | null>(null);
 
   // Online Voice Call (WebRTC) State & Refs
   const [visitorCall, setVisitorCall] = useState<VisitorVoiceCallState | null>(null);
@@ -266,6 +269,53 @@ export default function ChatDemoPage() {
   const stopLocalMeterRef = useRef<(() => void) | null>(null);
   const stopRemoteMeterRef = useRef<(() => void) | null>(null);
   const handleCallSignalRef = useRef<(data: any) => void>(() => {});
+
+  const notifyParentOfRepMessage = (msg: PublicMessage) => {
+    if (!msg?.id || notifiedMsgIdsRef.current.has(msg.id)) return;
+    notifiedMsgIdsRef.current.add(msg.id);
+
+    playNewMessageAlert();
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate([180, 70, 180]);
+      }
+    } catch {}
+
+    if (typeof window !== "undefined" && window.parent !== window) {
+      const preview =
+        (msg.content || "").trim() ||
+        msg.fileAttachment?.selectionMenu?.question ||
+        (msg.fileAttachment?.fileName ? `Attachment: ${msg.fileAttachment.fileName}` : "") ||
+        "Sent you a message";
+      try {
+        window.parent.postMessage(
+          {
+            type: "omniflow:rep_message",
+            messageId: msg.id,
+            senderName: msg.senderName || activeBrandNameRef.current || "Publishing Specialist",
+            content: preview,
+          },
+          "*"
+        );
+      } catch {}
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleParentMsg = (event: MessageEvent) => {
+      if (event.data?.type === "omniflow:widget_state") {
+        isWidgetOpenRef.current = Boolean(event.data.isOpen);
+        if (event.data.isOpen) {
+          setTimeout(() => {
+            messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+          }, 80);
+        }
+      }
+    };
+    window.addEventListener("message", handleParentMsg);
+    return () => window.removeEventListener("message", handleParentMsg);
+  }, []);
 
   // Auto-scroll on new message
   useEffect(() => {
@@ -421,21 +471,22 @@ export default function ChatDemoPage() {
         if (data.success) {
           const msgs: PublicMessage[] = data.messages || [];
           if (isFirstPoll) {
-            msgs.forEach((m) => { if (m.id) knownMsgIds.add(m.id); });
+            msgs.forEach((m) => {
+              if (m.id) {
+                knownMsgIds.add(m.id);
+                notifiedMsgIdsRef.current.add(m.id);
+              }
+            });
             isFirstPoll = false;
           } else {
-            let hasNewRepReply = false;
             msgs.forEach((m) => {
               if (m.id && !knownMsgIds.has(m.id)) {
                 knownMsgIds.add(m.id);
                 if (m.senderType !== "author" && m.senderType !== "system") {
-                  hasNewRepReply = true;
+                  notifyParentOfRepMessage(m);
                 }
               }
             });
-            if (hasNewRepReply) {
-              playNewMessageAlert();
-            }
           }
           setMessages(msgs);
           if (data.visitor?.referenceNumber) {
@@ -572,28 +623,57 @@ export default function ChatDemoPage() {
             // 1. Instant incoming chat message from sales rep
             if (data.type === "chat:message" && data.payload) {
               const newMsg = data.payload;
-              let shouldRingCustomer = false;
+              const formattedNew: PublicMessage = {
+                id: newMsg.id,
+                senderType: newMsg.senderType,
+                senderName: newMsg.senderName,
+                content: newMsg.content,
+                timestamp: newMsg.timestamp || "Just now",
+                fileAttachment: newMsg.fileAttachment,
+              };
+              let isNewMessage = false;
               setMessages((prev) => {
                 if (prev.some((m) => m.id === newMsg.id)) return prev;
-                if (newMsg.senderType !== "author" && newMsg.senderType !== "system") {
-                  shouldRingCustomer = true;
-                }
-                return [
-                  ...prev,
-                  {
-                    id: newMsg.id,
-                    senderType: newMsg.senderType,
-                    senderName: newMsg.senderName,
-                    content: newMsg.content,
-                    timestamp: newMsg.timestamp || "Just now",
-                    fileAttachment: newMsg.fileAttachment,
-                  },
-                ];
+                isNewMessage = true;
+                return [...prev, formattedNew];
               });
-              if (shouldRingCustomer) {
-                playNewMessageAlert();
+              if (
+                isNewMessage &&
+                newMsg.senderType !== "author" &&
+                newMsg.senderType !== "system"
+              ) {
+                notifyParentOfRepMessage(formattedNew);
               }
               setRepTyping({ isTyping: false });
+            }
+
+            // 1b. Proactive Rep Poke / Attention Nudge
+            if (data.type === "chat:poke" && data.payload) {
+              const senderName =
+                data.payload.senderName || activeBrandNameRef.current || "Publishing Specialist";
+              const pokeText =
+                data.payload.message || "Your publishing consultant is online and ready to assist you.";
+              playNewMessageAlert();
+              try {
+                if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+                  navigator.vibrate([220, 80, 220, 80, 220]);
+                }
+              } catch {}
+              setPokeNotice(`${senderName}: ${pokeText}`);
+              setTimeout(() => setPokeNotice(null), 5000);
+              if (typeof window !== "undefined" && window.parent !== window) {
+                try {
+                  window.parent.postMessage(
+                    {
+                      type: "omniflow:poke_visitor",
+                      senderName,
+                      content: pokeText,
+                      autoOpen: data.payload.autoOpen !== false,
+                    },
+                    "*"
+                  );
+                } catch {}
+              }
             }
 
             // 2. Real-time typing status from sales rep
@@ -1444,6 +1524,23 @@ export default function ChatDemoPage() {
               type="button"
               onClick={() => setEmailTranscriptSuccess(null)}
               className="text-emerald-700 hover:text-emerald-900"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Rep Attention Poke Banner */}
+        {pokeNotice && (
+          <div className="bg-indigo-600 text-white px-3.5 py-2 text-xs font-semibold flex items-center justify-between gap-2 animate-pulse shrink-0">
+            <span className="flex items-center gap-2 truncate">
+              <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="truncate">{pokeNotice}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setPokeNotice(null)}
+              className="text-white/80 hover:text-white shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
