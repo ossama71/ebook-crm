@@ -5,6 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser, UserRole } from "@/types/auth";
 import { getFriendlyErrorMessage } from "@/lib/clientError";
+import { formatStaffSubtitle } from "@/utils/repDisplay";
 import {
   X,
   UserCheck,
@@ -35,8 +36,8 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
   const [role, setRole] = useState<UserRole>("sales_rep");
   const [assignedBrandIds, setAssignedBrandIds] = useState<string[]>([]);
   const [primaryBrandId, setPrimaryBrandId] = useState<string>("");
-  const [depositTarget, setDepositTarget] = useState<number>(15000);
-  const [leadTarget, setLeadTarget] = useState<number>(250);
+  const [depositTarget, setDepositTarget] = useState<string>("");
+  const [leadTarget, setLeadTarget] = useState<string>("");
   const [maxConcurrentChats, setMaxConcurrentChats] = useState(4);
   const [isSaving, setIsSaving] = useState(false);
   const [brandError, setBrandError] = useState("");
@@ -47,8 +48,16 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
       const defaultIds = brands[0]?.id ? [brands[0].id] : [];
       setAssignedBrandIds(defaultIds);
       setPrimaryBrandId(brands[0]?.id || "");
-      setDepositTarget(15000);
-      setLeadTarget(250);
+      setDepositTarget(
+        applicant.monthlyDepositTarget && applicant.monthlyDepositTarget > 0
+          ? String(applicant.monthlyDepositTarget)
+          : ""
+      );
+      setLeadTarget(
+        applicant.monthlyLeadTarget && applicant.monthlyLeadTarget > 0
+          ? String(applicant.monthlyLeadTarget)
+          : ""
+      );
       setMaxConcurrentChats(4);
       setBrandError("");
     }
@@ -80,15 +89,10 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
   const handleRoleChange = (newRole: UserRole) => {
     setRole(newRole);
     if (newRole === "sales_rep") {
-      setDepositTarget(15000);
       setMaxConcurrentChats(4);
     } else if (newRole === "sales_lead") {
-      setDepositTarget(25000);
       setMaxConcurrentChats(6);
-    } else if (newRole === "marketer") {
-      setLeadTarget(250);
     } else if (newRole === "owner") {
-      setDepositTarget(50000);
       setMaxConcurrentChats(10);
     }
   };
@@ -104,13 +108,15 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
     setIsSaving(true);
     try {
       const isMarketer = role === "marketer";
+      const parsedDeposit = Number(depositTarget);
+      const parsedLeads = Number(leadTarget);
 
       await approveEmployee(applicant.id, {
         role,
         assignedBrandId: primaryBrandId || undefined,
         assignedBrandIds,
-        monthlyDepositTarget: !isMarketer ? Number(depositTarget) || 15000 : undefined,
-        monthlyLeadTarget: isMarketer ? Number(leadTarget) || 250 : undefined,
+        monthlyDepositTarget: !isMarketer && depositTarget !== "" && parsedDeposit > 0 ? parsedDeposit : null,
+        monthlyLeadTarget: isMarketer && leadTarget !== "" && parsedLeads > 0 ? parsedLeads : null,
         maxConcurrentChats: !isMarketer ? Number(maxConcurrentChats) || 4 : undefined,
       });
 
@@ -156,7 +162,11 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
             </div>
             <div>
               <span className="font-bold text-slate-900 block">{applicant.realFullName}</span>
-              <span className="text-[11px] text-slate-500 font-mono block">{applicant.loginEmail}</span>
+              {formatStaffSubtitle(applicant) && (
+                <span className="text-[11px] text-slate-500 font-mono block">
+                  {formatStaffSubtitle(applicant)}
+                </span>
+              )}
             </div>
           </div>
           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 uppercase">
@@ -364,18 +374,17 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
               <div className="space-y-3">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Monthly Qualified Leads Target (Leads/mo)
+                    Monthly Qualified Leads Target <span className="font-normal text-slate-400">(optional)</span>
                   </label>
                   <div className="relative max-w-xs">
                     <input
                       type="number"
-                      min="10"
-                      step="10"
-                      required
+                      min="0"
+                      step="1"
                       value={leadTarget}
-                      onChange={e => setLeadTarget(Number(e.target.value))}
+                      onChange={e => setLeadTarget(e.target.value)}
                       className="w-full py-2 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
-                      placeholder="e.g. 250"
+                      placeholder="e.g. 25 or 250 (optional)"
                     />
                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 font-medium">
                       MQLs/mo
@@ -392,7 +401,7 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Monthly Deposit / Closed Target ($ USD)
+                      Monthly Closed Target ($ USD) <span className="font-normal text-slate-400">(optional)</span>
                     </label>
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
@@ -400,13 +409,12 @@ export function ApproveStaffModal({ applicant, isOpen, onClose }: ApproveStaffMo
                       </span>
                       <input
                         type="number"
-                        min="1000"
-                        step="1000"
-                        required
+                        min="0"
+                        step="1"
                         value={depositTarget}
-                        onChange={e => setDepositTarget(Number(e.target.value))}
+                        onChange={e => setDepositTarget(e.target.value)}
                         className="w-full pl-7 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
-                        placeholder="15000"
+                        placeholder="e.g. 500 or 5000 (optional)"
                       />
                     </div>
                   </div>

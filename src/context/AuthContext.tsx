@@ -54,8 +54,8 @@ interface AuthContextType {
       assignedBrandId?: string;
       assignedBrandIds?: string[];
       leadAssignedBrandIds?: string[];
-      monthlyDepositTarget?: number;
-      monthlyLeadTarget?: number;
+      monthlyDepositTarget?: number | null;
+      monthlyLeadTarget?: number | null;
       maxConcurrentChats?: number;
       initialPersona?: Partial<BrandPersona>;
     }
@@ -410,8 +410,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       assignedBrandId?: string;
       assignedBrandIds?: string[];
       leadAssignedBrandIds?: string[];
-      monthlyDepositTarget?: number;
-      monthlyLeadTarget?: number;
+      monthlyDepositTarget?: number | null;
+      monthlyLeadTarget?: number | null;
       maxConcurrentChats?: number;
       initialPersona?: Partial<BrandPersona>;
     }

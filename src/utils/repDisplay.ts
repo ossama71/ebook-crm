@@ -1,5 +1,44 @@
 import { StaffUser } from "@/types/auth";
 
+export function isSyntheticLoginEmail(email?: string | null): boolean {
+  const clean = (email || "").trim().toLowerCase();
+  if (!clean) return true;
+  return (
+    clean.endsWith("@team.publishflow.local") ||
+    clean.endsWith("@pending.publishflow") ||
+    clean.endsWith(".local")
+  );
+}
+
+export function getRealDisplayEmail(user?: {
+  brandEmail?: string | null;
+  loginEmail?: string | null;
+} | null): string {
+  if (!user) return "";
+  if (user.brandEmail && !isSyntheticLoginEmail(user.brandEmail)) {
+    return user.brandEmail.trim();
+  }
+  if (user.loginEmail && !isSyntheticLoginEmail(user.loginEmail)) {
+    return user.loginEmail.trim();
+  }
+  return "";
+}
+
+export function formatStaffSubtitle(user?: {
+  username?: string | null;
+  brandEmail?: string | null;
+  loginEmail?: string | null;
+} | null): string {
+  if (!user) return "";
+  const parts: string[] = [];
+  if (user.username) parts.push(`@${user.username}`);
+  const realEmail = getRealDisplayEmail(user);
+  if (realEmail && realEmail.toLowerCase() !== (user.username || "").toLowerCase()) {
+    parts.push(realEmail);
+  }
+  return parts.join(" · ");
+}
+
 /**
  * Formats a rep label as "Pseudonym(Real Name)" e.g. "Mark Harry(Hamza Abbas)".
  * Avoids double-wrapping if already formatted or if pseudonym equals real name.

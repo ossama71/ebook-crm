@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser, UserRole } from "@/types/auth";
+import { formatStaffSubtitle, getRealDisplayEmail } from "@/utils/repDisplay";
 import { ApproveStaffModal } from "@/components/employees/ApproveStaffModal";
 import { ManageMemberBrandsModal } from "@/components/employees/ManageMemberBrandsModal";
 import { EditEmployeeModal } from "@/components/employees/EditEmployeeModal";
@@ -108,10 +109,11 @@ export default function EmployeesPage() {
   // Filter current list
   const filteredUsers = currentList.filter(user => {
     const query = searchQuery.toLowerCase();
+    const realEmail = getRealDisplayEmail(user).toLowerCase();
     const matchesSearch =
       user.realFullName.toLowerCase().includes(query) ||
       (user.username && user.username.toLowerCase().includes(query)) ||
-      user.loginEmail.toLowerCase().includes(query) ||
+      (realEmail && realEmail.includes(query)) ||
       (user.westernPersonaName && user.westernPersonaName.toLowerCase().includes(query)) ||
       (user.brandPersonas && user.brandPersonas.some(p => p.pseudonymName.toLowerCase().includes(query)));
 
@@ -427,10 +429,11 @@ export default function EmployeesPage() {
                             <span className="font-bold text-slate-900 block truncate">
                               {user.realFullName}
                             </span>
-                            <span className="text-[11px] text-slate-400 font-mono block truncate">
-                              {user.username ? `@${user.username} · ` : ""}
-                              {user.loginEmail}
-                            </span>
+                            {formatStaffSubtitle(user) && (
+                              <span className="text-[11px] text-slate-400 font-mono block truncate">
+                                {formatStaffSubtitle(user)}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -505,12 +508,16 @@ export default function EmployeesPage() {
 
                       {/* 6. Targets */}
                       <td className="py-2.5 px-3.5 whitespace-nowrap text-[11px] text-slate-600">
-                        {user.monthlyDepositTarget && user.monthlyDepositTarget > 0 ? (
+                        {user.role === "marketer" && user.monthlyLeadTarget && user.monthlyLeadTarget > 0 ? (
+                          <span>
+                            Target: <strong className="text-slate-900">{user.monthlyLeadTarget.toLocaleString()} leads/mo</strong>
+                          </span>
+                        ) : user.monthlyDepositTarget && user.monthlyDepositTarget > 0 ? (
                           <span>
                             Target: <strong className="text-slate-900">${user.monthlyDepositTarget.toLocaleString()}</strong>
                           </span>
-                        ) : user.role === "owner" ? (
-                          <span className="text-slate-400 font-medium">No Target (Optional)</span>
+                        ) : user.approvalStatus === "pending" ? (
+                          <span className="text-slate-400">Set on approval</span>
                         ) : (
                           <span className="text-slate-400">No target</span>
                         )}

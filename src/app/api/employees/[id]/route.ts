@@ -38,8 +38,20 @@ export async function PATCH(
           assignedBrandName: body.assignedBrandName || null,
           assignedBrandIds: body.assignedBrandIds ? JSON.stringify(body.assignedBrandIds) : null,
           leadAssignedBrandIds: body.leadAssignedBrandIds ? JSON.stringify(body.leadAssignedBrandIds) : null,
-          monthlyDepositTarget: body.monthlyDepositTarget !== undefined ? Number(body.monthlyDepositTarget) : 15000,
-          monthlyLeadTarget: body.monthlyLeadTarget !== undefined ? Number(body.monthlyLeadTarget) : 25,
+          monthlyDepositTarget:
+            body.monthlyDepositTarget !== undefined &&
+            body.monthlyDepositTarget !== null &&
+            body.monthlyDepositTarget !== "" &&
+            Number(body.monthlyDepositTarget) > 0
+              ? Number(body.monthlyDepositTarget)
+              : null,
+          monthlyLeadTarget:
+            body.monthlyLeadTarget !== undefined &&
+            body.monthlyLeadTarget !== null &&
+            body.monthlyLeadTarget !== "" &&
+            Number(body.monthlyLeadTarget) > 0
+              ? Number(body.monthlyLeadTarget)
+              : null,
           maxConcurrentChats: body.maxConcurrentChats !== undefined ? Number(body.maxConcurrentChats) : 3,
         },
       });
@@ -336,6 +348,12 @@ export async function PATCH(
       data: {
         realFullName: body.realFullName ? String(body.realFullName).trim() : undefined,
         loginEmail: body.loginEmail ? String(body.loginEmail).trim().toLowerCase() : undefined,
+        brandEmail:
+          body.brandEmail !== undefined
+            ? body.brandEmail
+              ? String(body.brandEmail).trim().toLowerCase()
+              : null
+            : undefined,
         role: body.role || undefined,
         assignedBrandIds: validBrandIds !== undefined ? JSON.stringify(validBrandIds) : undefined,
         assignedBrandId: validPrimaryBrandId,

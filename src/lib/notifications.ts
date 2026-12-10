@@ -277,18 +277,21 @@ export async function syncSystemNotifications(force = false) {
     // 3. Pending Employee Signups -> Owner Notification
     const pendingUsers = await prisma.user.findMany({
       where: { approvalStatus: "pending" },
-      select: { id: true, realFullName: true, loginEmail: true, role: true },
+      select: { id: true, realFullName: true, username: true, brandEmail: true, loginEmail: true, role: true },
       take: 20,
     });
     for (const u of pendingUsers) {
+      const contactTag = u.username
+        ? `@${u.username}`
+        : u.brandEmail || (u.loginEmail.endsWith(".local") || u.loginEmail.endsWith("@pending.publishflow") ? "" : u.loginEmail);
       await createOrUpdateNotification({
         dedupKey: `staff-pending-${u.id}`,
         roleScope: "owner",
         category: "staff_approval",
         severity: "info",
         title: `New Team Signup Pending: ${u.realFullName}`,
-        message: `${u.realFullName} (${u.loginEmail}) requested access as ${u.role || "staff"}. Review & assign brand/persona in Team tab.`,
-        metadata: { userId: u.id, email: u.loginEmail },
+        message: `${u.realFullName}${contactTag ? ` (${contactTag})` : ""} requested access. Review & approve in Team.`,
+        metadata: { userId: u.id, username: u.username || null },
       });
     }
   } catch (err) {

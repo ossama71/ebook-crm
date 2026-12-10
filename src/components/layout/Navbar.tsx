@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
+import { formatStaffSubtitle } from "@/utils/repDisplay";
 import { UserRole } from "@/types/auth";
 import {
   Building2,
@@ -218,7 +219,9 @@ export function Navbar() {
                 <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white border border-slate-200 shadow-xl p-2.5 z-50 animate-in fade-in slide-in-from-top-1 text-xs">
                   <div className="p-2 border-b border-slate-100">
                     <p className="font-bold text-slate-900">{currentUser.realFullName}</p>
-                    <p className="text-[11px] text-slate-500 font-mono">{currentUser.loginEmail}</p>
+                    {formatStaffSubtitle(currentUser) && (
+                      <p className="text-[11px] text-slate-500 font-mono">{formatStaffSubtitle(currentUser)}</p>
+                    )}
                     <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
                       {getRoleBadge(currentUser.role)}
                       {currentUser.role !== "marketer" && currentUser.maxConcurrentChats !== undefined && (

@@ -254,8 +254,8 @@ export async function POST(req: NextRequest) {
           virtualPhoneDid: "Unallocated",
           brandEmail: trimmedEmail || null,
           maxConcurrentChats: 3,
-          monthlyDepositTarget: 10000,
-          monthlyLeadTarget: 20,
+          monthlyDepositTarget: null,
+          monthlyLeadTarget: null,
         },
         select: {
           id: true,

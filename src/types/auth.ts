@@ -102,8 +102,8 @@ export interface StaffUser {
   canChat?: boolean;
   activeLeadsCount?: number;
   maxConcurrentChats?: number;
-  monthlyDepositTarget?: number;
-  monthlyLeadTarget?: number;
+  monthlyDepositTarget?: number | null;
+  monthlyLeadTarget?: number | null;
   isActive: boolean;
   createdAt: string;
 }

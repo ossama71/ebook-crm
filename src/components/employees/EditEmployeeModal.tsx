@@ -5,6 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser, UserRole } from "@/types/auth";
 import { getFriendlyErrorMessage } from "@/lib/clientError";
+import { getRealDisplayEmail, isSyntheticLoginEmail } from "@/utils/repDisplay";
 import {
   X,
   UserCog,
@@ -55,7 +56,7 @@ export function EditEmployeeModal({
       const uRole = user.role === "unassigned" ? "sales_rep" : (user.role as UserRole);
       setRole(uRole);
       setRealFullName(user.realFullName || "");
-      setLoginEmail(user.loginEmail || "");
+      setLoginEmail(getRealDisplayEmail(user));
 
       // Only retain brand IDs that actually exist in the current database
       const validExistingIds = (user.assignedBrandIds || []).filter(id =>
@@ -68,14 +69,14 @@ export function EditEmployeeModal({
           : validExistingIds[0] || (brands[0]?.id || "")
       );
 
-      // Target handling: Owner is optional, default to their target or empty/0
+      // Target handling: optional for all roles, prefill only if already set
       if (user.monthlyDepositTarget !== null && user.monthlyDepositTarget !== undefined && user.monthlyDepositTarget > 0) {
         setDepositTarget(String(user.monthlyDepositTarget));
       } else {
-        setDepositTarget(uRole === "owner" ? "" : "15000");
+        setDepositTarget("");
       }
 
-      setLeadTarget(user.monthlyLeadTarget || 250);
+      setLeadTarget(user.monthlyLeadTarget || 0);
       setMaxConcurrentChats(user.maxConcurrentChats || (uRole === "sales_lead" ? 6 : 4));
       setIsActive(user.isActive !== false);
       setBrandError("");
@@ -108,15 +109,10 @@ export function EditEmployeeModal({
   const handleRoleChange = (newRole: UserRole) => {
     setRole(newRole);
     if (newRole === "sales_rep") {
-      setDepositTarget(prev => (!prev || prev === "0" ? "15000" : prev));
       setMaxConcurrentChats(prev => (prev === 6 ? 4 : prev));
     } else if (newRole === "sales_lead") {
-      setDepositTarget(prev => (!prev || prev === "0" ? "25000" : prev));
       setMaxConcurrentChats(prev => (prev === 4 ? 6 : prev));
-    } else if (newRole === "marketer") {
-      setLeadTarget(250);
     } else if (newRole === "owner") {
-      // For owner, target is optional
       setMaxConcurrentChats(10);
     }
   };
@@ -130,11 +126,7 @@ export function EditEmployeeModal({
       return;
     }
 
-    if (!loginEmail.trim()) {
-      toast.error("Please enter a valid email address.");
-      return;
-    }
-
+    const cleanEmailInput = loginEmail.trim().toLowerCase();
     // Only enforce brand assignment for non-owners when brands exist
     if (!isOwner && brands.length > 0 && assignedBrandIds.length === 0) {
       setBrandError("Please assign at least one active brand.");
@@ -146,20 +138,20 @@ export function EditEmployeeModal({
       const isMarketer = role === "marketer";
       const parsedDeposit = Number(depositTarget);
       const targetVal =
-        isOwner
-          ? (parsedDeposit > 0 ? parsedDeposit : null)
-          : !isMarketer
-          ? (parsedDeposit > 0 ? parsedDeposit : null)
-          : null;
+        !isMarketer && depositTarget !== "" && parsedDeposit > 0 ? parsedDeposit : null;
+
+      const shouldUpdateLoginEmail =
+        cleanEmailInput && !isSyntheticLoginEmail(cleanEmailInput) ? cleanEmailInput : undefined;
 
       const result = await editStaffMember(user.id, {
         realFullName: realFullName.trim(),
-        loginEmail: loginEmail.trim(),
+        loginEmail: shouldUpdateLoginEmail,
+        brandEmail: cleanEmailInput || undefined,
         role,
         assignedBrandIds: isOwner ? [] : assignedBrandIds,
         primaryBrandId: isOwner ? undefined : primaryBrandId || undefined,
-        monthlyDepositTarget: targetVal !== null ? targetVal : undefined,
-        monthlyLeadTarget: isMarketer ? Number(leadTarget) || 250 : undefined,
+        monthlyDepositTarget: targetVal,
+        monthlyLeadTarget: isMarketer ? (Number(leadTarget) > 0 ? Number(leadTarget) : null) : undefined,
         maxConcurrentChats: !isMarketer ? Number(maxConcurrentChats) || 4 : undefined,
         isActive,
       });
@@ -218,14 +210,13 @@ export function EditEmployeeModal({
 
             <div>
               <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Login / Work Email
+                Contact Email <span className="font-normal text-slate-400">(optional)</span>
               </label>
               <input
                 type="email"
-                required
                 value={loginEmail}
                 onChange={e => setLoginEmail(e.target.value)}
-                placeholder="staff@agency.com"
+                placeholder="staff@company.com (optional)"
                 className="w-full py-2 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition font-mono"
               />
             </div>
@@ -389,11 +380,9 @@ export function EditEmployeeModal({
               <span className="text-xs font-bold text-slate-800 uppercase tracking-wider block">
                 Performance Targets &amp; Concurrency
               </span>
-              {isOwner && (
-                <span className="text-[10px] font-semibold text-slate-500">
-                  Target is optional for Owner
-                </span>
-              )}
+              <span className="text-[10px] font-semibold text-slate-500">
+                Target is optional
+              </span>
             </div>
 
             {role === "marketer" ? (
@@ -406,9 +395,10 @@ export function EditEmployeeModal({
                     <input
                       type="number"
                       min="0"
-                      step="10"
-                      value={leadTarget}
-                      onChange={e => setLeadTarget(Number(e.target.value))}
+                      step="1"
+                      placeholder="e.g. 25 or 250 (optional)"
+                      value={leadTarget || ""}
+                      onChange={e => setLeadTarget(e.target.value ? Number(e.target.value) : 0)}
                       className="w-full py-2 px-3 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
                     />
                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 font-medium">
@@ -422,15 +412,15 @@ export function EditEmployeeModal({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-[11px] font-bold text-slate-700">
-                      Monthly Closed Deposit Target ($ USD)
+                      Monthly Closed Target ($ USD)
                     </label>
-                    {isOwner && (
+                    {depositTarget && depositTarget !== "0" && (
                       <button
                         type="button"
-                        onClick={() => setDepositTarget(prev => (prev === "" || prev === "0" ? "50000" : ""))}
+                        onClick={() => setDepositTarget("")}
                         className="text-[10px] font-semibold text-indigo-600 hover:text-indigo-800 transition cursor-pointer"
                       >
-                        {depositTarget === "" || depositTarget === "0" ? "+ Set Target" : "Clear (No Target)"}
+                        Clear (No Target)
                       </button>
                     )}
                   </div>
@@ -441,18 +431,13 @@ export function EditEmployeeModal({
                     <input
                       type="number"
                       min="0"
-                      step="500"
-                      placeholder={isOwner ? "No Target (Optional)" : "0"}
+                      step="1"
+                      placeholder="e.g. 500 or 5000 (optional)"
                       value={depositTarget}
                       onChange={e => setDepositTarget(e.target.value)}
                       className="w-full pl-7 pr-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
                     />
                   </div>
-                  {isOwner && (!depositTarget || depositTarget === "0") && (
-                    <p className="text-[10px] text-slate-400 mt-1">
-                      No target set. Will display as &ldquo;No Target (Optional)&rdquo;.
-                    </p>
-                  )}
                 </div>
 
                 <div>

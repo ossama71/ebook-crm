@@ -5,6 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser } from "@/types/auth";
 import { getFriendlyErrorMessage } from "@/lib/clientError";
+import { formatStaffSubtitle } from "@/utils/repDisplay";
 import {
   X,
   Building2,
@@ -184,9 +185,11 @@ export function ManageMemberBrandsModal({
                 </span>
                 {getRoleBadge(user.role)}
               </div>
-              <span className="text-[11px] text-slate-500 font-mono block mt-0.5">
-                {user.loginEmail}
-              </span>
+              {formatStaffSubtitle(user) && (
+                <span className="text-[11px] text-slate-500 font-mono block mt-0.5">
+                  {formatStaffSubtitle(user)}
+                </span>
+              )}
             </div>
           </div>
         </div>
