@@ -139,11 +139,18 @@ export async function GET(req: NextRequest) {
       activeLeadsCount: u._count.assignedLeads,
     }));
 
-    return NextResponse.json({
-      success: true,
-      count: parsedUsers.length,
-      users: parsedUsers,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        count: parsedUsers.length,
+        users: parsedUsers,
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+      }
+    );
   } catch (error) {
     return apiErrorResponse(error, "API employees/route.ts", "Failed to load staff");
   }

@@ -655,15 +655,77 @@ export async function isUsernameAvailable(username: string): Promise<boolean> {
   return !tenantConflict;
 }
 
+function normalizeCompanyLookupText(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
 export async function findTenantByCompanyOrSlug(companyOrSlug: string): Promise<ControlTenant | null> {
   const raw = String(companyOrSlug || "").trim();
   if (!raw) return null;
   const bySlug = await getTenantBySlug(raw);
   if (bySlug) return bySlug;
 
-  const lowerName = raw.toLowerCase();
+  const lowerName = raw.toLowerCase().replace(/\s+/g, " ");
   const tenants = await listTenants();
-  return tenants.find((t) => t.name.toLowerCase() === lowerName) || null;
+  const exactName = tenants.find((t) => t.name.trim().toLowerCase().replace(/\s+/g, " ") === lowerName);
+  if (exactName) return exactName;
+
+  const normalizedQuery = normalizeCompanyLookupText(raw);
+  if (normalizedQuery) {
+    const normalizedMatches = tenants.filter(
+      (t) => normalizeCompanyLookupText(t.name) === normalizedQuery || normalizeCompanyLookupText(t.slug) === normalizedQuery
+    );
+    if (normalizedMatches.length === 1) return normalizedMatches[0];
+    const activeMatch = normalizedMatches.find((t) => t.status === "active");
+    if (activeMatch) return activeMatch;
+    if (normalizedMatches.length > 0) return normalizedMatches[0];
+  }
+
+  const handleQuery = normalizeUsername(raw.replace(/^@/, ""));
+  if (handleQuery) {
+    const ownerMatches = tenants.filter(
+      (t) => (t.ownerUsername || "").toLowerCase() === handleQuery
+    );
+    if (ownerMatches.length === 1) return ownerMatches[0];
+  }
+
+  return null;
+}
+
+export async function unlinkUserFromTenant(
+  tenantId: string,
+  identifier?: { email?: string | null; username?: string | null }
+): Promise<void> {
+  const cleanEmail = String(identifier?.email || "").trim().toLowerCase();
+  const cleanUsername = normalizeUsername(identifier?.username || "");
+  if (!tenantId || (!cleanEmail && !cleanUsername)) return;
+
+  if (usePostgresMaster()) {
+    await ensurePostgresMasterTables();
+    await getMasterPool().query(
+      `DELETE FROM control_user_directory
+       WHERE tenant_id = $1
+         AND (
+           ($2 <> '' AND email_lower = $2)
+           OR ($3 <> '' AND username_lower = $3)
+         )`,
+      [tenantId, cleanEmail, cleanUsername]
+    );
+    return;
+  }
+
+  await mutateLocalMaster((store) => {
+    store.userDirectory = store.userDirectory.filter(
+      (u) =>
+        !(
+          u.tenantId === tenantId &&
+          ((cleanEmail && u.emailLower === cleanEmail) ||
+            (cleanUsername && u.usernameLower === cleanUsername))
+        )
+    );
+  });
 }
 
 export async function linkUserEmailToTenant(

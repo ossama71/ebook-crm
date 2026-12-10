@@ -19,6 +19,8 @@ import {
   getProvisioningPrismaForTenant,
 } from "@/lib/tenantDb";
 import { runWithTenantStore } from "@/lib/tenantContext";
+import { wsHub } from "@/lib/realtime/wsHub";
+import { createOrUpdateNotification } from "@/lib/notifications";
 
 function isValidUsernameFormat(raw: string): boolean {
   return /^[a-z0-9_.-]{3,32}$/.test(raw);
@@ -181,32 +183,38 @@ export async function POST(req: NextRequest) {
 
     // Mode B: Team Member Requesting Access to an Approved Company Workspace
     const companyLookup = String(companyName || workspaceSlug || "").trim();
-    let targetTenantId = "omni-tenant-01";
-    let targetClient = defaultClient;
-
-    if (companyLookup) {
-      const tenant = await findTenantByCompanyOrSlug(companyLookup);
-      if (!tenant) {
-        return NextResponse.json(
-          { success: false, error: `Company "${companyLookup}" was not found. Ask your company owner for the exact company name.` },
-          { status: 404 }
-        );
-      }
-      if (tenant.status === "pending_setup") {
-        return NextResponse.json(
-          { success: false, error: `Company "${tenant.name}" is still awaiting administrator approval.` },
-          { status: 403 }
-        );
-      }
-      if (tenant.status === "suspended") {
-        return NextResponse.json(
-          { success: false, error: `Company "${tenant.name}" is currently suspended.` },
-          { status: 403 }
-        );
-      }
-      targetTenantId = tenant.id;
-      targetClient = await getPrismaForTenant(tenant.id);
+    if (!companyLookup) {
+      return NextResponse.json(
+        { success: false, error: "Company Name is required to submit a Join Team application." },
+        { status: 400 }
+      );
     }
+
+    const tenant = await findTenantByCompanyOrSlug(companyLookup);
+    if (!tenant) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Company "${companyLookup}" was not found. Ask your company owner for the exact Company Name or Join Link.`,
+        },
+        { status: 404 }
+      );
+    }
+    if (tenant.status === "pending_setup") {
+      return NextResponse.json(
+        { success: false, error: `Company "${tenant.name}" is still awaiting administrator approval.` },
+        { status: 403 }
+      );
+    }
+    if (tenant.status === "suspended") {
+      return NextResponse.json(
+        { success: false, error: `Company "${tenant.name}" is currently suspended.` },
+        { status: 403 }
+      );
+    }
+
+    const targetTenantId = tenant.id;
+    const targetClient = await getPrismaForTenant(tenant.id);
 
     return await runWithTenantStore({ tenantId: targetTenantId, prismaClient: targetClient }, async () => {
       const existingInTarget = await targetClient.user.findFirst({
@@ -260,15 +268,39 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      if (targetTenantId !== "omni-tenant-01") {
-        await linkUserEmailToTenant(safeLoginEmail, targetTenantId, cleanUsername).catch(() => {});
+      await linkUserEmailToTenant(safeLoginEmail, targetTenantId, cleanUsername).catch(() => {});
+
+      await createOrUpdateNotification({
+        dedupKey: `staff-pending-${newUser.id}`,
+        roleScope: "owner",
+        category: "staff_approval",
+        severity: "info",
+        title: `New Team Signup Pending: ${newUser.realFullName}`,
+        message: `${newUser.realFullName} (@${newUser.username || cleanUsername}) requested access to ${tenant.name}. Review & approve in Team.`,
+        actionStatus: "pending",
+        metadata: { userId: newUser.id, username: newUser.username || cleanUsername },
+      });
+
+      try {
+        wsHub.broadcastToRoom(
+          "reps_floor",
+          "team:pending_updated",
+          {
+            userId: newUser.id,
+            realFullName: newUser.realFullName,
+            username: newUser.username || cleanUsername,
+          },
+          targetTenantId
+        );
+      } catch {
+        // non-fatal if no connected owner websocket yet
       }
 
       return NextResponse.json(
         {
           success: true,
           pendingApproval: true,
-          message: `Application submitted for @${cleanUsername}! Please wait for your company owner to approve your account.`,
+          message: `Application submitted to "${tenant.name}" for @${cleanUsername}! Please wait for your company owner to approve your account.`,
           user: newUser,
         },
         { status: 201 }

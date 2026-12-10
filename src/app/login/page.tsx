@@ -40,8 +40,14 @@ export default function LoginPage() {
     if (typeof window === "undefined") return;
     const sp = new URLSearchParams(window.location.search);
     const tab = sp.get("tab");
+    const companyParam = sp.get("company") || sp.get("workspace") || "";
+    if (companyParam.trim()) {
+      setSignupCompanyName(companyParam.trim());
+    }
     if (tab === "create_agency" || tab === "signup" || tab === "signin") {
       setActiveTab(tab);
+    } else if (companyParam.trim()) {
+      setActiveTab("signup");
     }
   }, []);
 
@@ -128,8 +134,12 @@ export default function LoginPage() {
     setSuccessMsg(null);
 
     const cleanUser = signupUsername.trim().toLowerCase();
+    if (!signupCompanyName.trim()) {
+      setErrorMsg("Company Name is required so your request goes to the right company owner.");
+      return;
+    }
     if (!signupName.trim() || !cleanUser || !signupPassword) {
-      setErrorMsg("Full name, unique username, and password are required.");
+      setErrorMsg("Company name, full name, unique username, and password are required.");
       return;
     }
     if (!/^[a-z0-9_.-]{3,32}$/.test(cleanUser)) {
@@ -602,7 +612,8 @@ export default function LoginPage() {
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Company Name <span className="font-normal text-slate-400">(ask your owner)</span>
+                      Company Name <span className="text-rose-500">*</span>{" "}
+                      <span className="font-normal text-slate-400">(exact name or invite slug from your owner)</span>
                     </label>
                     <div className="relative">
                       <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -612,6 +623,7 @@ export default function LoginPage() {
                         type="text"
                         name="staff_company_name"
                         autoComplete="organization"
+                        required
                         value={signupCompanyName}
                         onChange={(e) => setSignupCompanyName(e.target.value)}
                         placeholder="e.g. Summit Publishing LLC"

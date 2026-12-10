@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser, invalidateSessionUserCache } from "@/lib/auth";
-import { linkUserEmailToTenant } from "@/lib/masterDb";
+import { linkUserEmailToTenant, unlinkUserFromTenant } from "@/lib/masterDb";
 import { apiErrorResponse } from "@/lib/apiError";
+import { wsHub } from "@/lib/realtime/wsHub";
 
 export async function PATCH(
   req: NextRequest,
@@ -73,6 +74,9 @@ export async function PATCH(
 
       await linkUserEmailToTenant(updated.loginEmail, sessionUser.tenantId || "omni-tenant-01", updated.username || undefined);
       invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
+      try {
+        wsHub.broadcastToRoom("reps_floor", "team:pending_updated", { userId: id, status: "approved" }, sessionUser.tenantId || "omni-tenant-01");
+      } catch {}
       return NextResponse.json({ success: true, user: updated });
     }
 
@@ -94,6 +98,9 @@ export async function PATCH(
       });
 
       invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
+      try {
+        wsHub.broadcastToRoom("reps_floor", "team:pending_updated", { userId: id, status: "rejected" }, sessionUser.tenantId || "omni-tenant-01");
+      } catch {}
       return NextResponse.json({ success: true, user: updated });
     }
 
@@ -343,7 +350,7 @@ export async function PATCH(
       },
     });
 
-    await linkUserEmailToTenant(updated.loginEmail, sessionUser.tenantId || "omni-tenant-01");
+    await linkUserEmailToTenant(updated.loginEmail, sessionUser.tenantId || "omni-tenant-01", updated.username || undefined);
     invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
     return NextResponse.json({ success: true, user: updated });
   } catch (error) {
@@ -365,8 +372,23 @@ export async function DELETE(
     }
 
     const { id } = await params;
+    const tenantId = sessionUser.tenantId || "omni-tenant-01";
+    const target = await prisma.user.findUnique({
+      where: { id },
+      select: { id: true, loginEmail: true, username: true },
+    });
+
     await prisma.user.delete({ where: { id } });
-    invalidateSessionUserCache(sessionUser.tenantId || "omni-tenant-01", id);
+    if (target) {
+      await unlinkUserFromTenant(tenantId, {
+        email: target.loginEmail,
+        username: target.username,
+      }).catch(() => {});
+    }
+    invalidateSessionUserCache(tenantId, id);
+    try {
+      wsHub.broadcastToRoom("reps_floor", "team:pending_updated", { userId: id, status: "deleted" }, tenantId);
+    } catch {}
 
     return NextResponse.json({ success: true, message: "Staff member deleted successfully." });
   } catch (error) {

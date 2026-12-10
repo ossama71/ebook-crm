@@ -160,7 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Helper: Refresh live employees from PostgreSQL
   const refreshEmployees = useCallback(async () => {
     try {
-      const res = await fetch("/api/employees");
+      const res = await fetch("/api/employees", { cache: "no-store" });
       if (res.ok) {
         const data = await safeParseResponseJson(res);
         if (data?.success && Array.isArray(data.users)) {
@@ -182,7 +182,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Helper: Refresh currently authenticated user
   const refreshCurrentUser = useCallback(async () => {
     try {
-      const meRes = await fetch("/api/auth/me");
+      const meRes = await fetch("/api/auth/me", { cache: "no-store" });
       if (meRes.ok) {
         const meData = await safeParseResponseJson(meRes);
         if (meData?.success && meData.user) {

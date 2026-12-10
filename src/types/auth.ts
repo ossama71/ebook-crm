@@ -79,6 +79,8 @@ export interface BrandPersona {
 export interface StaffUser {
   id: string;
   tenantId: string;
+  tenantSlug?: string | null;
+  agencyName?: string | null;
   realFullName: string;
   username?: string | null;
   loginEmail: string;

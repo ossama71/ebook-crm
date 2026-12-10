@@ -6,6 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useTabNavigation } from "@/context/TabNavigationContext";
 import { useRadarNotifications } from "@/context/RadarNotificationContext";
+import { useRealtime } from "@/context/RealtimeContext";
+import { useToast } from "@/context/ToastContext";
 import { UserRole } from "@/types/auth";
 import { isAudioReady, subscribeAudioReady, unlockAudioManually } from "@/utils/audioAlerts";
 import { SAAS_NAME } from "@/lib/branding";
@@ -66,11 +68,26 @@ export function Sidebar() {
     canAccessTab,
     logout,
     agencyName,
+    refreshEmployees,
     isMainSidebarCollapsed: collapsed,
     setIsMainSidebarCollapsed: setCollapsed,
   } = useAuth();
   const { totalNotificationCount, activeChatsCount, unreadAppNotificationsCount, todayFollowupsCount } = useRadarNotifications();
+  const { on } = useRealtime();
+  const toast = useToast();
   const approvedCount = users.filter(u => u.approvalStatus === "approved").length;
+  const pendingTeamCount = users.filter(u => u.approvalStatus === "pending").length;
+
+  useEffect(() => {
+    if (currentUser?.role !== "owner") return;
+    const unsub = on<{ realFullName?: string; username?: string; status?: string }>("team:pending_updated", (payload) => {
+      refreshEmployees();
+      if (payload?.realFullName && !payload?.status) {
+        toast.info(`New Team Signup: ${payload.realFullName} (@${payload.username || "applicant"}) awaiting approval.`);
+      }
+    });
+    return unsub;
+  }, [currentUser?.role, on, refreshEmployees, toast]);
 
   const navItems: NavItem[] = [
     {
@@ -143,8 +160,14 @@ export function Sidebar() {
       label: "Team",
       href: "/dashboard/employees",
       icon: Users,
-      badge: `${approvedCount}`,
-      badgeColor: "bg-indigo-100 text-indigo-800 border border-indigo-200",
+      badge:
+        currentUser?.role === "owner" && pendingTeamCount > 0
+          ? `${pendingTeamCount} Pending`
+          : `${approvedCount}`,
+      badgeColor:
+        currentUser?.role === "owner" && pendingTeamCount > 0
+          ? "bg-amber-100 text-amber-800 border border-amber-300"
+          : "bg-indigo-100 text-indigo-800 border border-indigo-200",
       activeMatch: (path: string) => path.startsWith("/dashboard/employees"),
     },
     {

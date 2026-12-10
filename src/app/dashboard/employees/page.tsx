@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser, UserRole } from "@/types/auth";
@@ -31,12 +31,15 @@ import {
   RefreshCw,
   CheckCircle2,
   Loader2,
+  Link2,
+  Check,
 } from "lucide-react";
 
 export default function EmployeesPage() {
   const {
     users,
     currentUser,
+    agencyName,
     toggleUserStatus,
     rejectEmployee,
     brands,
@@ -45,6 +48,16 @@ export default function EmployeesPage() {
     isAuthLoaded,
   } = useAuth();
   const toast = useToast();
+
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  useEffect(() => {
+    refreshEmployees();
+    const interval = setInterval(() => {
+      refreshEmployees();
+    }, 20000);
+    return () => clearInterval(interval);
+  }, [refreshEmployees]);
 
   const [activeTab, setActiveTab] = useState<"active" | "pending" | "deactivated">("active");
 
@@ -97,6 +110,7 @@ export default function EmployeesPage() {
     const query = searchQuery.toLowerCase();
     const matchesSearch =
       user.realFullName.toLowerCase().includes(query) ||
+      (user.username && user.username.toLowerCase().includes(query)) ||
       user.loginEmail.toLowerCase().includes(query) ||
       (user.westernPersonaName && user.westernPersonaName.toLowerCase().includes(query)) ||
       (user.brandPersonas && user.brandPersonas.some(p => p.pseudonymName.toLowerCase().includes(query)));
@@ -210,7 +224,27 @@ export default function EmployeesPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => {
+                const companyIdentifier = currentUser?.tenantSlug || agencyName || "";
+                const url = `${window.location.origin}/login?tab=signup&company=${encodeURIComponent(
+                  companyIdentifier
+                )}`;
+                navigator.clipboard?.writeText(url);
+                setCopiedInvite(true);
+                toast.success(`Team Join Link copied! Share it or tell staff to enter Company Name: "${agencyName}"`);
+                setTimeout(() => setCopiedInvite(false), 2500);
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+              title={`Copy Join Team Link for ${agencyName}`}
+            >
+              {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Link2 className="w-3.5 h-3.5" />}
+              <span>{copiedInvite ? "Join Link Copied" : "Copy Team Join Link"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={async () => {
@@ -224,6 +258,24 @@ export default function EmployeesPage() {
           </button>
         </div>
       </div>
+
+      {isOwner && pendingUsers.length > 0 && activeTab !== "pending" && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>{pendingUsers.length}</strong> team application{pendingUsers.length === 1 ? "" : "s"} awaiting your approval.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab("pending")}
+            className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition cursor-pointer shrink-0"
+          >
+            Review Pending
+          </button>
+        </div>
+      )}
 
       {/* 2. Operational View Tabs */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -376,6 +428,7 @@ export default function EmployeesPage() {
                               {user.realFullName}
                             </span>
                             <span className="text-[11px] text-slate-400 font-mono block truncate">
+                              {user.username ? `@${user.username} · ` : ""}
                               {user.loginEmail}
                             </span>
                           </div>
