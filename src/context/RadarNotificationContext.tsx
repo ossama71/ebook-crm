@@ -36,6 +36,7 @@ interface RadarNotificationContextType {
   clearChatNotifications: (visitorId: string) => void;
   clearVisitorsNotifications: () => void;
   clearMyChatsNotifications: () => void;
+  setActiveVisibleChatIds: (visitorIds: string[]) => void;
   requestDesktopNotificationPermission: () => Promise<boolean>;
   refreshVisitors: () => Promise<void>;
   refreshAppNotifications: () => Promise<void>;
@@ -86,6 +87,13 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
   const isFetchingRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
   const lastLandingChimeRef = useRef<Map<string, number>>(new Map());
+  const activeVisibleChatIdsRef = useRef<Set<string>>(new Set());
+  const seenWsMessageFingerprintsRef = useRef<Map<string, number>>(new Map());
+
+  const isChatVisibleOnScreen = useCallback((visitorId?: string | null) => {
+    if (!visitorId || typeof document === "undefined" || document.hidden) return false;
+    return activeVisibleChatIdsRef.current.has(visitorId);
+  }, []);
 
   // Initialize Web Audio API and notification permission listeners on first interaction
   useEffect(() => {
@@ -114,7 +122,13 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
 
       if (data?.success && Array.isArray(data.visitors)) {
         setVisitorsError(null);
-        const fetchedVisitors: LiveVisitor[] = data.visitors;
+        const dedupedVisitorsMap = new Map<string, LiveVisitor>();
+        for (const v of data.visitors as LiveVisitor[]) {
+          if (v?.id && !dedupedVisitorsMap.has(v.id)) {
+            dedupedVisitorsMap.set(v.id, v);
+          }
+        }
+        const fetchedVisitors: LiveVisitor[] = Array.from(dedupedVisitorsMap.values());
         setVisitors(fetchedVisitors);
         visitorsRef.current = fetchedVisitors;
 
@@ -152,8 +166,8 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               knownMessageIdsRef.current.add(v.lastMessage.id);
             }
 
-            // Seed active online visitors who have not yet been entertained or claimed
-            if (v.status !== "closed" && Boolean(v.isOnline) && !v.entertainedAt) {
+            // Seed active online visitors who have not yet been entertained or claimed (skip open visible chats)
+            if (v.status !== "closed" && Boolean(v.isOnline) && !v.entertainedAt && !isChatVisibleOnScreen(v.id)) {
               if (isAssignedToMe(v)) {
                 initialMyChatIds.add(v.id);
               } else if (!isLeadRecordedToAnyRep(v) && !v.assignedRepId) {
@@ -198,8 +212,9 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               knownMessageIdsRef.current.add(v.lastMessage.id);
             }
 
-            // Pruning: if visitor is closed or offline, remove from pending notification sets
-            if (v.status === "closed" || !isOnline) {
+            // Pruning: if visitor is closed, offline, or already visible open on screen, remove from pending notification sets
+            const isOpenVisible = isChatVisibleOnScreen(v.id);
+            if (v.status === "closed" || !isOnline || isOpenVisible) {
               nextFloorIds.delete(v.id);
               nextMyChatIds.delete(v.id);
               return;
@@ -253,6 +268,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
           // Single collective chime for arrival / online event (using that brand's configured visitor voice)
           const chimeVisitor = chimeRef.visitor;
           if (shouldChime && chimeVisitor) {
+            lastLandingChimeRef.current.set(chimeVisitor.id, Date.now());
             playVisitorOnlineAlert(
               resolveBrandSound(chimeVisitor.brandId, chimeVisitor.brandName, "visitor"),
               chimeVisitor.brandName
@@ -272,6 +288,10 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               const msgId = v.lastMessage.id;
               if (!knownMessageIdsRef.current.has(msgId)) {
                 knownMessageIdsRef.current.add(msgId);
+
+                if (isChatVisibleOnScreen(v.id)) {
+                  return;
+                }
 
                 const isAssignedToOther = Boolean(v.assignedRepId && v.assignedRepId !== currentUser?.id);
                 if (!isAssignedToOther && v.status !== "closed") {
@@ -359,24 +379,60 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
   useEffect(() => {
     const unsubMsg = on("chat:message", (msg: any) => {
       if (!msg) return;
+      const now = Date.now();
+      const fingerprint = `${msg.chatId || ""}:${msg.senderType || ""}:${msg.content || ""}`;
+      const lastSeenAt = seenWsMessageFingerprintsRef.current.get(fingerprint) || 0;
+      seenWsMessageFingerprintsRef.current.set(fingerprint, now);
+
+      if (msg.id && knownMessageIdsRef.current.has(msg.id)) return;
+      if (!msg.id && now - lastSeenAt < 2500) return;
+
+      // Optimistically update lastMessage + lastActive on visitors list for instant ordering
+      if (msg.chatId && msg.senderType !== "system") {
+        const msgCreatedIso = msg.createdAt || new Date().toISOString();
+        setVisitors(prev =>
+          prev.map(v =>
+            v.id === msg.chatId
+              ? {
+                  ...v,
+                  lastActive: msgCreatedIso,
+                  lastMessage: {
+                    id: msg.id || `ws-${now}`,
+                    content: msg.content || "",
+                    senderType: msg.senderType,
+                    senderName: msg.senderName || "Visitor",
+                    timestamp: msg.timestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                    createdAt: msgCreatedIso,
+                  },
+                }
+              : v
+          )
+        );
+      }
+
       if (msg.senderType === "author") {
-        if (msg.id && knownMessageIdsRef.current.has(msg.id)) return;
         if (msg.id) knownMessageIdsRef.current.add(msg.id);
+
+        if (isChatVisibleOnScreen(msg.chatId)) {
+          fetchVisitors();
+          return;
+        }
 
         const targetVisitor = visitorsRef.current.find(v => v.id === msg.chatId);
         const isAssignedToOther = Boolean(
           targetVisitor?.assignedRepId && targetVisitor.assignedRepId !== currentUser?.id
         );
 
-        if (!isAssignedToOther) {
+        if (!isAssignedToOther && now - lastSeenAt > 1200) {
           playNewMessageAlert(
             resolveBrandSound(targetVisitor?.brandId || msg.brandId, targetVisitor?.brandName || msg.brandName, "message"),
             targetVisitor?.brandName || msg.brandName
           );
-          showDesktopNotification(
-            `New message from ${msg.senderName || "Visitor"}`,
-            msg.content || "Sent a message"
-          );
+          if (typeof document !== "undefined" && document.hidden) {
+            showDesktopNotification(`New message from ${msg.senderName || "Visitor"}`, {
+              body: msg.content || "Sent a message",
+            });
+          }
           if (msg.chatId) {
             setUnreadMessagesByChat((prev) => ({
               ...prev,
@@ -390,10 +446,11 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
 
     const unsubArrived = on("visitor:arrived", (payload: any) => {
       const vId = payload?.visitorId || payload?.visitor?.id;
-      if (vId && payload?.isLanding) {
+      if (vId && payload?.isLanding && !isChatVisibleOnScreen(vId)) {
         const now = Date.now();
         const lastChime = lastLandingChimeRef.current.get(vId) || 0;
-        if (now - lastChime > 4000) {
+        const alreadyKnownOnline = onlineStatusMapRef.current.get(vId) === true;
+        if (!alreadyKnownOnline && now - lastChime > 15000) {
           lastLandingChimeRef.current.set(vId, now);
           // Mark offline->online transition so fetchVisitors detects genuine tab landing & rings once
           onlineStatusMapRef.current.set(vId, false);
@@ -616,6 +673,41 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
     setNewMyChatVisitorIds(new Set());
   }, []);
 
+  const setActiveVisibleChatIds = useCallback((visitorIds: string[]) => {
+    const nextVisible = new Set(visitorIds.filter(Boolean));
+    activeVisibleChatIdsRef.current = nextVisible;
+
+    if (typeof document !== "undefined" && !document.hidden && nextVisible.size > 0) {
+      setUnreadMessagesByChat(prev => {
+        let changed = false;
+        const next = { ...prev };
+        nextVisible.forEach(id => {
+          if (next[id]) {
+            delete next[id];
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+
+      let floorChanged = false;
+      nextVisible.forEach(id => {
+        if (newUnassignedVisitorIdsRef.current.delete(id)) floorChanged = true;
+      });
+      if (floorChanged) {
+        setNewUnassignedVisitorIds(new Set(newUnassignedVisitorIdsRef.current));
+      }
+
+      let myChanged = false;
+      nextVisible.forEach(id => {
+        if (newMyChatVisitorIdsRef.current.delete(id)) myChanged = true;
+      });
+      if (myChanged) {
+        setNewMyChatVisitorIds(new Set(newMyChatVisitorIdsRef.current));
+      }
+    }
+  }, []);
+
   const notifiedVisitorIds = useMemo(() => {
     const merged = new Set<string>(newUnassignedVisitorIds);
     newMyChatVisitorIds.forEach(id => merged.add(id));
@@ -640,6 +732,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
         clearChatNotifications,
         clearVisitorsNotifications,
         clearMyChatsNotifications,
+        setActiveVisibleChatIds,
         requestDesktopNotificationPermission,
         refreshVisitors: fetchVisitors,
         refreshAppNotifications,

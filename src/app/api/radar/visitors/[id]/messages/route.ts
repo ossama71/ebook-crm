@@ -279,7 +279,7 @@ export async function POST(
     await prisma.liveVisitor.update({
       where: { id },
       data: {
-        ...(finalSenderType === "author" ? { lastActive: new Date() } : {}),
+        ...(finalSenderType !== "system" ? { lastActive: new Date() } : {}),
         ...(finalSenderType === "rep" || finalSenderType === "file_attachment"
           ? {
               entertainedAt: new Date(),

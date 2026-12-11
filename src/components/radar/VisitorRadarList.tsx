@@ -32,6 +32,7 @@ import {
 interface VisitorRadarListProps {
   visitors: LiveVisitor[];
   selectedVisitorId: string | null;
+  openChatIds?: string[];
   onSelectVisitor: (visitor: LiveVisitor) => void;
   currentUser: StaffUser | null;
   onClaimVisitor: (visitorId: string) => void;
@@ -84,6 +85,7 @@ function getTrafficTerm(visitor: LiveVisitor): { engine: string; term: string } 
 export function VisitorRadarList({
   visitors,
   selectedVisitorId,
+  openChatIds = [],
   onSelectVisitor,
   currentUser,
   onClaimVisitor,
@@ -178,38 +180,27 @@ export function VisitorRadarList({
 
   // Sort visitors:
   // 1. Online visitors ALWAYS come before offline visitors
-  // 2. Newly reconnected / returning online visitors OR unread messages jump directly to the top
-  // 3. Most recently active or last message timestamp
+  // 2. Most recent message or arrival/reconnect activity ALWAYS sorts directly to the top
   const sortedVisitors = [...filteredVisitors].sort((a, b) => {
     // 1. Online status: online visitors always come before offline visitors
     if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
 
-    const unreadA = unreadMessagesByChat[a.id] || 0;
-    const unreadB = unreadMessagesByChat[b.id] || 0;
+    const msgTimeA = a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0;
+    const msgTimeB = b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0;
 
     const retA = reconnectedTimestamps[a.id] || 0;
     const retB = reconnectedTimestamps[b.id] || 0;
 
-    const timeA = Math.max(
-      new Date(a.lastActive).getTime(),
-      a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0,
-      retA
-    );
-    const timeB = Math.max(
-      new Date(b.lastActive).getTime(),
-      b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0,
-      retB
-    );
+    // For visitors with chat history, sort by latest message or recent reconnect so passive
+    // background tab polling on idle older chats never pushes them ahead of newer messages.
+    const activeTimeA = new Date(a.lastActive).getTime() || 0;
+    const activeTimeB = new Date(b.lastActive).getTime() || 0;
 
-    // If one of them became online very recently (newer than the other's last message or activity):
-    // The newly arrived / returning visitor jumps to the top!
-    if (retA > 0 && retA > timeB) return -1;
-    if (retB > 0 && retB > timeA) return 1;
+    const timeA = Math.max(msgTimeA, retA, msgTimeA === 0 ? activeTimeA : 0);
+    const timeB = Math.max(msgTimeB, retB, msgTimeB === 0 ? activeTimeB : 0);
 
-    // Prioritize unread messages if both are otherwise similarly timed
-    if ((unreadA > 0) !== (unreadB > 0)) return unreadB - unreadA;
-
-    return timeB - timeA;
+    if (timeB !== timeA) return timeB - timeA;
+    return activeTimeB - activeTimeA;
   });
 
   const myChatsCount = visitors.filter(v => {
@@ -437,6 +428,7 @@ export function VisitorRadarList({
         ) : (
           sortedVisitors.map(visitor => {
             const isSelected = selectedVisitorId === visitor.id;
+            const isOpenInArena = openChatIds.includes(visitor.id);
             const isLeadRecorded = Boolean(visitor.leadId || visitor.leadRecord);
             const isClaimedAny = isLeadRecorded && Boolean(visitor.assignedRepId);
             const isClaimedByMe = isClaimedAny && visitor.assignedRepId === currentUser?.id;
@@ -447,8 +439,10 @@ export function VisitorRadarList({
             const displayName = getVisitorDisplayName(visitor);
             const isLead = Boolean(visitor.leadId || visitor.leadRecord || visitor.preChatDataJson);
             const traffic = getTrafficTerm(visitor);
-            const unread = unreadMessagesByChat[visitor.id] || 0;
-            const isNotifiedChat = Boolean((unread > 0 && !visitor.entertainedAt) || notifiedVisitorIds?.has(visitor.id));
+            const unread = isOpenInArena ? 0 : unreadMessagesByChat[visitor.id] || 0;
+            const isNotifiedChat =
+              !isOpenInArena &&
+              Boolean((unread > 0 && !visitor.entertainedAt) || notifiedVisitorIds?.has(visitor.id));
             const brandColor = resolveBrandColor(visitor, brands);
             const lastTime = formatVisitorLastTime(visitor);
             const isDeletingThis = deletingVisitorId === visitor.id;
@@ -464,6 +458,8 @@ export function VisitorRadarList({
                     ? "opacity-50 pointer-events-none bg-rose-50/40 border-rose-200"
                     : isNotifiedChat
                     ? "cursor-pointer bg-rose-50/45 hover:bg-rose-50/70 border-rose-300 shadow-xs"
+                    : isSelected || isOpenInArena
+                    ? "cursor-pointer bg-indigo-50/45 hover:bg-indigo-50/65 border-indigo-300 shadow-2xs"
                     : "cursor-pointer bg-white hover:bg-slate-50/80 border-slate-200/80 hover:border-slate-300"
                 }`}
                 style={{
@@ -481,12 +477,17 @@ export function VisitorRadarList({
                         Lead
                       </span>
                     )}
+                    {isOpenInArena && (
+                      <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-100/90 text-indigo-700 border border-indigo-200 shrink-0">
+                        Open
+                      </span>
+                    )}
                     {unread > 0 && !visitor.entertainedAt ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white font-bold text-[9px] shrink-0 shadow-2xs">
                         <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
                         <span>{unread} new</span>
                       </span>
-                    ) : notifiedVisitorIds?.has(visitor.id) ? (
+                    ) : !isOpenInArena && notifiedVisitorIds?.has(visitor.id) ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white font-bold text-[9px] shrink-0 shadow-2xs">
                         <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
                         <span>New</span>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useAuth } from "@/context/AuthContext";
 import {
   LiveVisitor,
@@ -60,6 +60,7 @@ export default function RadarPage() {
     clearChatNotifications,
     clearVisitorsNotifications,
     clearMyChatsNotifications,
+    setActiveVisibleChatIds,
   } = useRadarNotifications();
 
   const { on } = useRealtime();
@@ -109,6 +110,20 @@ export default function RadarPage() {
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const activeChatIdRef = useRef(activeChatId);
   activeChatIdRef.current = activeChatId;
+  const parallelChatIdsRef = useRef<string[]>([]);
+  const lastAutoEntertainAtRef = useRef<Record<string, number>>({});
+
+  const markVisibleChatEntertainedSilently = useCallback((visitorId: string) => {
+    if (!visitorId) return;
+    const now = Date.now();
+    if (now - (lastAutoEntertainAtRef.current[visitorId] || 0) < 2500) return;
+    lastAutoEntertainAtRef.current[visitorId] = now;
+    fetch(`/api/radar/visitors/${visitorId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "entertain" }),
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     setHasMounted(true);
@@ -301,7 +316,13 @@ export default function RadarPage() {
       }
       if (data?.success && Array.isArray(data.visitors)) {
         setVisitorsError(null);
-        const fetchedVisitors: LiveVisitor[] = data.visitors;
+        const dedupedMap = new Map<string, LiveVisitor>();
+        for (const v of data.visitors as LiveVisitor[]) {
+          if (v?.id && !dedupedMap.has(v.id)) {
+            dedupedMap.set(v.id, v);
+          }
+        }
+        const fetchedVisitors: LiveVisitor[] = Array.from(dedupedMap.values());
         setVisitors(fetchedVisitors);
 
         // Pre-warm messagesMap synchronously so opening ANY chat renders instantly on frame 1
@@ -406,12 +427,17 @@ export default function RadarPage() {
         }
 
         // Detect new incoming author messages across all visitors
+        const isPageVisible = typeof document === "undefined" || !document.hidden;
         fetchedVisitors.forEach(v => {
+          const isOpenAndVisible =
+            isPageVisible &&
+            (activeChatIdRef.current === v.id || parallelChatIdsRef.current.includes(v.id));
+
           if (v.messages && Array.isArray(v.messages)) {
             v.messages.forEach(m => {
               if (!knownMessageIdsRef.current.has(m.id)) {
-                // If the chat is active and open in current viewport, add to known without alarm
-                if (activeChatIdRef.current === v.id) {
+                // If the chat is active/visible in current viewport, mark known without unread alarm
+                if (isOpenAndVisible) {
                   knownMessageIdsRef.current.add(m.id);
                 } else if (m.senderType === "author") {
                   knownMessageIdsRef.current.add(m.id);
@@ -435,7 +461,7 @@ export default function RadarPage() {
           } else if (v.lastMessage && v.lastMessage.senderType === "author") {
             const msgId = v.lastMessage.id;
             if (!knownMessageIdsRef.current.has(msgId)) {
-              if (activeChatIdRef.current === v.id) {
+              if (isOpenAndVisible) {
                 knownMessageIdsRef.current.add(msgId);
               } else {
                 knownMessageIdsRef.current.add(msgId);
@@ -540,7 +566,10 @@ export default function RadarPage() {
       if (data?.success && Array.isArray(data.messages)) {
         const msgs: ChatMessage[] = data.messages;
         const isFirstChatLoad = !messagesMapRef.current[visitorId] || messagesMapRef.current[visitorId].length === 0;
-        const isActiveChat = activeChatIdRef.current === visitorId;
+        const isPageVisible = typeof document === "undefined" || !document.hidden;
+        const isActiveChat =
+          isPageVisible &&
+          (activeChatIdRef.current === visitorId || parallelChatIdsRef.current.includes(visitorId));
 
         // Detect new incoming messages from author
         msgs.forEach(m => {
@@ -660,6 +689,14 @@ export default function RadarPage() {
     const unsubMsg = on("chat:message", (msg: any) => {
       if (!msg || !msg.chatId) return;
       const targetId = msg.chatId;
+      const isPageVisible = typeof document === "undefined" || !document.hidden;
+      const isOpenVisible =
+        isPageVisible &&
+        (activeChatIdRef.current === targetId || parallelChatIdsRef.current.includes(targetId));
+
+      if (msg.id) {
+        knownMessageIdsRef.current.add(msg.id);
+      }
 
       setMessagesMap(prev => {
         const existing = prev[targetId] || [];
@@ -680,13 +717,39 @@ export default function RadarPage() {
         };
       });
 
-      if (msg.senderType === "author") {
-        if (activeChatIdRef.current !== targetId) {
-          setUnreadMessagesByChat(prev => ({
-            ...prev,
-            [targetId]: (prev[targetId] || 0) + 1,
-          }));
+      // Optimistically bump lastMessage & lastActive so the sidebar moves this chat to top instantly
+      if (msg.senderType !== "system") {
+        const msgCreatedIso = msg.createdAt || new Date().toISOString();
+        setVisitors(prev =>
+          prev.map(v =>
+            v.id === targetId
+              ? {
+                  ...v,
+                  lastActive: msgCreatedIso,
+                  lastMessage: {
+                    id: msg.id || `ws-${Date.now()}`,
+                    content: msg.content || "",
+                    senderType: msg.senderType,
+                    senderName: msg.senderName || "Visitor",
+                    timestamp: msg.timestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                    createdAt: msgCreatedIso,
+                  },
+                }
+              : v
+          )
+        );
+      }
+
+      if (isOpenVisible) {
+        clearChatNotifications(targetId);
+        if (msg.senderType === "author") {
+          markVisibleChatEntertainedSilently(targetId);
         }
+      } else if (msg.senderType === "author") {
+        setUnreadMessagesByChat(prev => ({
+          ...prev,
+          [targetId]: (prev[targetId] || 0) + 1,
+        }));
       }
 
       fetchVisitors();
@@ -757,7 +820,7 @@ export default function RadarPage() {
       unsubRep();
       unsubPresence();
     };
-  }, [on, fetchVisitors, fetchFloorMetrics]);
+  }, [on, fetchVisitors, fetchFloorMetrics, clearChatNotifications, markVisibleChatEntertainedSilently]);
 
   // Initial fetch and 30-second safety background sync for visitors
   useEffect(() => {
@@ -813,6 +876,36 @@ export default function RadarPage() {
 
   // Parallel chats according to auto-calculated capacity (3 if both sidebars collapsed, else 2)
   const parallelChatIds = visibleOpenChatIds.slice(0, parallelCapacity);
+  parallelChatIdsRef.current = parallelChatIds;
+  const parallelChatIdsKey = parallelChatIds.join(",");
+
+  // Sync visible open chats into RadarNotificationContext so open chats never show unread/red alarms
+  // while the user is actively viewing them in the foreground tab.
+  useEffect(() => {
+    const syncVisibleChats = () => {
+      const currentParallel = parallelChatIdsKey ? parallelChatIdsKey.split(",") : [];
+      if (typeof document !== "undefined" && document.hidden) {
+        setActiveVisibleChatIds([]);
+        return;
+      }
+      setActiveVisibleChatIds(currentParallel);
+      currentParallel.forEach(id => {
+        setUnreadMessagesByChat(prev => {
+          if (!prev[id]) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      });
+    };
+
+    syncVisibleChats();
+    document.addEventListener("visibilitychange", syncVisibleChats);
+    return () => {
+      document.removeEventListener("visibilitychange", syncVisibleChats);
+      setActiveVisibleChatIds([]);
+    };
+  }, [parallelChatIdsKey, setActiveVisibleChatIds]);
 
   // Open or focus an author conversation (brings to front of parallel slots)
   const handleSelectVisitor = (visitor: LiveVisitor) => {
@@ -860,10 +953,12 @@ export default function RadarPage() {
 
   // Restore a minimized chat from dock (brings to front of parallel slots)
   const handleRestoreChat = (visitorId: string) => {
+    handleMarkChatRead(visitorId);
     setMinimizedChatIds(prev => prev.filter(id => id !== visitorId));
     setOpenedChatIds(prev => [visitorId, ...prev.filter(id => id !== visitorId)]);
     setActiveChatId(visitorId);
     fetchMessagesForVisitor(visitorId);
+    markVisibleChatEntertainedSilently(visitorId);
   };
 
   // Close a chat tab
@@ -900,10 +995,12 @@ export default function RadarPage() {
         const params = new URLSearchParams(window.location.search);
         const vId = params.get("visitorId");
         if (vId) {
+          handleMarkChatRead(vId);
           setOpenedChatIds(prev => (prev.includes(vId) ? prev : [vId, ...prev]));
           setMinimizedChatIds(prev => prev.filter(id => id !== vId));
           setActiveChatId(vId);
           fetchMessagesForVisitor(vId);
+          markVisibleChatEntertainedSilently(vId);
         }
       } catch {
         // ignore
@@ -913,7 +1010,7 @@ export default function RadarPage() {
     checkQueryVisitor();
     window.addEventListener("popstate", checkQueryVisitor);
     return () => window.removeEventListener("popstate", checkQueryVisitor);
-  }, [fetchMessagesForVisitor]);
+  }, [fetchMessagesForVisitor, handleMarkChatRead, markVisibleChatEntertainedSilently]);
 
   // Claim an author into rep's active queue
   const handleClaimVisitor = async (visitorId: string) => {
@@ -1019,6 +1116,28 @@ export default function RadarPage() {
       ...prev,
       [targetVisitorId]: [...(prev[targetVisitorId] || []), optimisticMessage],
     }));
+
+    const sentIso = new Date().toISOString();
+    setVisitors(prev =>
+      prev.map(v =>
+        v.id === targetVisitorId
+          ? {
+              ...v,
+              lastActive: sentIso,
+              entertainedAt: sentIso,
+              lastMessage: {
+                id: tempId,
+                content: trimmed,
+                senderType: "rep",
+                senderName: optimisticSenderName,
+                timestamp: optimisticMessage.timestamp,
+                createdAt: sentIso,
+              },
+            }
+          : v
+      )
+    );
+    clearChatNotifications(targetVisitorId);
 
     try {
       const res = await fetch(`/api/radar/visitors/${targetVisitorId}/messages`, {
@@ -1525,6 +1644,18 @@ export default function RadarPage() {
   // Determine active conversation title
   const activeChatVisitor = visitors.find(v => v.id === activeChatId);
 
+  // Merge local + global unread counts while always suppressing unread alerts for currently visible open chats
+  const effectiveUnreadMessagesByChat = useMemo(() => {
+    const merged: Record<string, number> = {
+      ...unreadMessagesByChat,
+      ...contextUnreadMessages,
+    };
+    parallelChatIds.forEach(id => {
+      delete merged[id];
+    });
+    return merged;
+  }, [unreadMessagesByChat, contextUnreadMessages, parallelChatIds]);
+
   return (
     <div className="flex flex-col h-full w-full overflow-hidden bg-slate-100">
       {/* If Marketer role: Show Lead Attribution Dashboard View */}
@@ -1539,6 +1670,7 @@ export default function RadarPage() {
           <VisitorRadarList
             visitors={visitors}
             selectedVisitorId={activeChatId}
+            openChatIds={parallelChatIds}
             onSelectVisitor={handleSelectVisitor}
             currentUser={currentUser}
             onClaimVisitor={handleClaimVisitor}
@@ -1551,7 +1683,7 @@ export default function RadarPage() {
               clearMyChatsNotifications();
               setNewChatsForCollapsedCount(0);
             }}
-            unreadMessagesByChat={{ ...unreadMessagesByChat, ...contextUnreadMessages }}
+            unreadMessagesByChat={effectiveUnreadMessagesByChat}
             reconnectedTimestamps={{ ...reconnectedTimestamps, ...contextReconnectedTimestamps }}
             myChatsNotificationCount={myChatsNotificationCount}
             visitorsNotificationCount={visitorsNotificationCount}
@@ -1634,7 +1766,7 @@ export default function RadarPage() {
                             onDeleteVisitor={currentUser?.role === "owner" ? handleDeleteVisitor : undefined}
                             isCompactMode={false}
                             firstUnreadMessageId={firstUnreadMessageByChat[v.id]}
-                            unreadCount={unreadMessagesByChat[v.id] || contextUnreadMessages[v.id] || 0}
+                            unreadCount={effectiveUnreadMessagesByChat[v.id] || 0}
                             returnedAt={contextReconnectedTimestamps[v.id] || reconnectedTimestamps[v.id]}
                             onMarkChatRead={handleMarkChatRead}
                             isLoadingMessages={loadingMessagesIds.has(v.id)}
@@ -1704,7 +1836,7 @@ export default function RadarPage() {
                             onDeleteVisitor={currentUser?.role === "owner" ? handleDeleteVisitor : undefined}
                             isCompactMode={isCompact}
                             firstUnreadMessageId={firstUnreadMessageByChat[v.id]}
-                            unreadCount={unreadMessagesByChat[v.id] || contextUnreadMessages[v.id] || 0}
+                            unreadCount={effectiveUnreadMessagesByChat[v.id] || 0}
                             returnedAt={contextReconnectedTimestamps[v.id] || reconnectedTimestamps[v.id]}
                             onMarkChatRead={handleMarkChatRead}
                             isLoadingMessages={loadingMessagesIds.has(v.id)}
@@ -1774,7 +1906,7 @@ export default function RadarPage() {
                     const isMinimized = minimizedChatIds.includes(chatId);
                     const isVisibleInParallel = parallelChatIds.includes(chatId);
                     const isFocused = activeChatId === chatId;
-                    const unreadCount = unreadMessagesByChat[chatId] || 0;
+                    const unreadCount = isVisibleInParallel ? 0 : effectiveUnreadMessagesByChat[chatId] || 0;
                     const isUnread = unreadCount > 0;
                     const chatMsgs = messagesMap[chatId] || [];
                     const isInternalSystemMsg = (m?: { senderType?: string; content?: string } | null) =>

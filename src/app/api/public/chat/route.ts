@@ -14,6 +14,11 @@ import {
   summarizeAndSaveVisitorChat,
 } from "@/lib/chatSummarizer";
 
+// Coalesce simultaneous first-visit requests from the same browser session token + brand
+// so rapid double-mounts or parallel first-chat calls never create duplicate LiveVisitor cards.
+const landingVisitorLocks = new Map<string, Promise<string | null>>();
+const recentTokenVisitorMap = new Map<string, { visitorId: string; createdAt: number }>();
+
 const DEFAULT_SETTINGS: any = {
   id: "global-chat-settings",
   enableSneakPeek: true,
@@ -1271,6 +1276,8 @@ export async function POST(request: NextRequest) {
     }
 
     // 7. STANDARD INBOUND CHAT OR LANDING (Strictly isolated per Brand)
+    const clientVisitorToken =
+      typeof body.clientVisitorToken === "string" ? body.clientVisitorToken.trim() : "";
     const requestedBrand = brandId ? await getBrandSafely(brandId) : null;
     const requestedBrandId = requestedBrand?.id || brandId || null;
 
@@ -1281,6 +1288,10 @@ export async function POST(request: NextRequest) {
       brandCookieId || (!requestedBrandId ? request.cookies.get("crm_visitor_id")?.value : undefined);
     const effectiveVisitorId = visitorId || cookieVisitorId;
 
+    const landingTokenKey = clientVisitorToken
+      ? `${getCurrentTenantId()}:${requestedBrandId || "default"}:${clientVisitorToken}`
+      : "";
+
     let visitor: any = null;
     if (effectiveVisitorId) {
       try {
@@ -1289,6 +1300,27 @@ export async function POST(request: NextRequest) {
         });
       } catch {
         visitor = fallbackVisitors.get(effectiveVisitorId) || null;
+      }
+    }
+
+    if (!visitor && landingTokenKey) {
+      const pendingLock = landingVisitorLocks.get(landingTokenKey);
+      if (pendingLock) {
+        const resolvedId = await pendingLock.catch(() => null);
+        if (resolvedId) {
+          visitor =
+            (await prisma.liveVisitor.findUnique({ where: { id: resolvedId } }).catch(() => null)) ||
+            fallbackVisitors.get(resolvedId) ||
+            null;
+        }
+      } else {
+        const recent = recentTokenVisitorMap.get(landingTokenKey);
+        if (recent && Date.now() - recent.createdAt < 120000) {
+          visitor =
+            (await prisma.liveVisitor.findUnique({ where: { id: recent.visitorId } }).catch(() => null)) ||
+            fallbackVisitors.get(recent.visitorId) ||
+            null;
+        }
       }
     }
 
@@ -1370,6 +1402,28 @@ export async function POST(request: NextRequest) {
         }, { headers: corsHeaders });
       }
 
+      // Re-check coalescing lock synchronously inside !visitor in case a sibling request won the race during earlier awaits
+      if (landingTokenKey && landingVisitorLocks.has(landingTokenKey)) {
+        const coalescedId = await landingVisitorLocks.get(landingTokenKey)!.catch(() => null);
+        if (coalescedId) {
+          visitor =
+            (await prisma.liveVisitor.findUnique({ where: { id: coalescedId } }).catch(() => null)) ||
+            fallbackVisitors.get(coalescedId) ||
+            null;
+        }
+      }
+    }
+
+    if (!visitor) {
+      const resolveLandingHolder: { fn?: (id: string | null) => void } = {};
+      if (landingTokenKey) {
+        const lockPromise = new Promise<string | null>((resolve) => {
+          resolveLandingHolder.fn = resolve;
+        });
+        landingVisitorLocks.set(landingTokenKey, lockPromise);
+      }
+
+      try {
       const refNum = settings.enableReferenceNumbers
         ? generateBrandReferenceNumber(brand, brandConfig, settings.referenceNumberDigits)
         : null;
@@ -1528,6 +1582,23 @@ export async function POST(request: NextRequest) {
               content: botGreetingContent,
               createdAt: new Date(),
             });
+          }
+        }
+      }
+      } finally {
+        if (landingTokenKey) {
+          landingVisitorLocks.delete(landingTokenKey);
+          if (visitor?.id) {
+            const nowTs = Date.now();
+            recentTokenVisitorMap.set(landingTokenKey, { visitorId: visitor.id, createdAt: nowTs });
+            if (recentTokenVisitorMap.size > 500) {
+              for (const [k, v] of recentTokenVisitorMap.entries()) {
+                if (nowTs - v.createdAt > 120000) recentTokenVisitorMap.delete(k);
+              }
+            }
+          }
+          if (resolveLandingHolder.fn) {
+            resolveLandingHolder.fn(visitor?.id || null);
           }
         }
       }

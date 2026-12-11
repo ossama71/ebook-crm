@@ -157,6 +157,24 @@ function persistContactInfo(name?: string, email?: string, phone?: string, brand
   } catch {}
 }
 
+function getOrCreateClientVisitorToken(brandKey?: string): string {
+  if (typeof window === "undefined") return "";
+  const storageKey = `crm_client_token_${brandKey || "default"}`;
+  try {
+    const existing = localStorage.getItem(storageKey) || sessionStorage.getItem(storageKey);
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `tok-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(storageKey, generated);
+    sessionStorage.setItem(storageKey, generated);
+    return generated;
+  } catch {
+    return "";
+  }
+}
+
 export default function ChatDemoPage() {
   const [tenantSlug] = useState<string>(() => {
     if (typeof window !== "undefined") {
@@ -241,8 +259,10 @@ export default function ChatDemoPage() {
   const typingTimerRef = useRef<NodeJS.Timeout | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const isRegisteringRef = useRef<boolean>(false);
+  const landingInflightRef = useRef<Promise<void> | null>(null);
   const registeredBrandRef = useRef<string>("");
   const brandsFetchedRef = useRef<boolean>(false);
+  const [isBrandResolved, setIsBrandResolved] = useState<boolean>(false);
   const [isLandingComplete, setIsLandingComplete] = useState<boolean>(false);
   const visitorIdRef = useRef<string>(visitorId);
   visitorIdRef.current = visitorId;
@@ -350,12 +370,15 @@ export default function ChatDemoPage() {
               officialPhoneDid: match.officialPhoneDid || "",
               tagline: match.tagline || "",
             });
-            setSelectedBrandId((prev) => prev || match.id);
+            setSelectedBrandId((prev) => (!prev || prev !== match.id ? match.id : prev));
           }
         }
       })
-      .catch(() => {});
-  }, [selectedBrandId]);
+      .catch(() => {})
+      .finally(() => {
+        setIsBrandResolved(true);
+      });
+  }, [selectedBrandId, tenantSlug]);
 
   // Update document title with brand name
   useEffect(() => {
@@ -364,91 +387,123 @@ export default function ChatDemoPage() {
     }
   }, [activeBrand.name]);
 
-  // 2. Register Visitor Landing Immediately
+  // 2. Register Visitor Landing Immediately (strictly once per resolved brand)
   useEffect(() => {
+    if (!isBrandResolved) return;
+
     const registerLanding = async () => {
-      try {
-        const urlParams = new URLSearchParams(
-          typeof window !== "undefined" ? window.location.search : ""
-        );
-        const queryBrandId = urlParams.get("brandId");
-        const effectiveBrandId = selectedBrandId || queryBrandId || activeBrand.id;
-        if (!effectiveBrandId || (!queryBrandId && effectiveBrandId === "brand-default")) return;
-
-        const brandChanged = Boolean(registeredBrandRef.current && registeredBrandRef.current !== effectiveBrandId);
-        const storedContact = getStoredContactInfo(effectiveBrandId);
-        const currentSavedId = brandChanged
-          ? getStoredVisitorId(effectiveBrandId)
-          : (visitorIdRef.current || getStoredVisitorId(effectiveBrandId));
-
-        // Deduplication guard
-        if (isRegisteringRef.current) return;
-        if (registeredBrandRef.current === effectiveBrandId && currentSavedId) {
-          const isVisibleNow = typeof document === "undefined" || !document.hidden;
-          // Touch presence on the server cleanly respecting tab visibility
-          fetch(`/api/public/chat?visitorId=${encodeURIComponent(currentSavedId)}&brandId=${encodeURIComponent(effectiveBrandId)}&tabFocused=${isVisibleNow ? "1" : "0"}${tenantSlug ? `&tenant=${encodeURIComponent(tenantSlug)}` : ""}`).catch(() => {});
-          return;
-        }
-
-        isRegisteringRef.current = true;
-        registeredBrandRef.current = effectiveBrandId;
-
-        const res = await fetch(`/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            visitorId: currentSavedId || undefined,
-            brandId: effectiveBrandId,
-            authorName: storedContact.name || undefined,
-            email: storedContact.email || undefined,
-            phone: storedContact.phone || undefined,
-            currentUrl: "/chat",
-            currentSection: "Direct Live Consultation",
-            referralSource: "Brand Chat Portal",
-          }),
-        });
-
-        const data = await res.json();
-        if (data.isBlocked) {
-          setIsBlocked(true);
-          if (data.blockedMessage) setBlockedMessage(data.blockedMessage);
-          return;
-        }
-        if (data.isOffline) {
-          setIsOffline(true);
-          if (data.offlineFormHeadline) setOfflineHeadline(data.offlineFormHeadline);
-          if (data.offlineFormSubheadline) setOfflineSubheadline(data.offlineFormSubheadline);
-        }
-        if (data.success && data.visitorId) {
-          setVisitorId(data.visitorId);
-          visitorIdRef.current = data.visitorId;
-          persistVisitorId(data.visitorId, effectiveBrandId);
-
-          if (data.visitor?.authorName && !data.visitor.authorName.startsWith("Visitor #")) {
-            persistContactInfo(data.visitor.authorName, data.visitor.email, data.visitor.phone, effectiveBrandId);
-          }
-          if (Array.isArray(data.messages)) {
-            data.messages.forEach((m: PublicMessage) => {
-              if (m.id) {
-                seenMsgIdsRef.current.add(m.id);
-                notifiedMsgIdsRef.current.add(m.id);
-              }
-            });
-            setMessages(data.messages);
-          }
-          setReferenceNumber(data.visitor?.referenceNumber || data.referenceNumber || null);
-          setAssignedRep(data.visitor?.assignedRepName || null);
-        }
-      } catch (err) {
-        console.error("Visitor landing failed:", err);
-      } finally {
-        isRegisteringRef.current = false;
-        setIsLandingComplete(true);
+      if (landingInflightRef.current) {
+        await landingInflightRef.current;
+        return;
       }
+
+      const urlParams = new URLSearchParams(
+        typeof window !== "undefined" ? window.location.search : ""
+      );
+      const queryBrandId = urlParams.get("brandId");
+      const effectiveBrandId = selectedBrandId || activeBrand.id || queryBrandId || "";
+      if (!effectiveBrandId || effectiveBrandId === "brand-default") return;
+
+      const storedContact = getStoredContactInfo(effectiveBrandId);
+      const currentSavedId =
+        visitorIdRef.current ||
+        getStoredVisitorId(effectiveBrandId) ||
+        (queryBrandId && queryBrandId !== effectiveBrandId ? getStoredVisitorId(queryBrandId) : "");
+
+      // Deduplication guard
+      if (isRegisteringRef.current) return;
+      if (registeredBrandRef.current === effectiveBrandId && currentSavedId) {
+        const isVisibleNow = typeof document === "undefined" || !document.hidden;
+        // Touch presence on the server cleanly respecting tab visibility
+        fetch(
+          `/api/public/chat?visitorId=${encodeURIComponent(currentSavedId)}&brandId=${encodeURIComponent(effectiveBrandId)}&tabFocused=${isVisibleNow ? "1" : "0"}${tenantSlug ? `&tenant=${encodeURIComponent(tenantSlug)}` : ""}`
+        ).catch(() => {});
+        return;
+      }
+
+      const runRegistration = async () => {
+        try {
+          isRegisteringRef.current = true;
+          registeredBrandRef.current = effectiveBrandId;
+          const clientVisitorToken = getOrCreateClientVisitorToken(effectiveBrandId);
+
+          const res = await fetch(
+            `/api/public/chat${tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ""}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                visitorId: currentSavedId || undefined,
+                clientVisitorToken: clientVisitorToken || undefined,
+                brandId: effectiveBrandId,
+                authorName: storedContact.name || undefined,
+                email: storedContact.email || undefined,
+                phone: storedContact.phone || undefined,
+                currentUrl: "/chat",
+                currentSection: "Direct Live Consultation",
+                referralSource: "Brand Chat Portal",
+              }),
+            }
+          );
+
+          const data = await res.json();
+          if (data.isBlocked) {
+            setIsBlocked(true);
+            if (data.blockedMessage) setBlockedMessage(data.blockedMessage);
+            return;
+          }
+          if (data.isOffline) {
+            setIsOffline(true);
+            if (data.offlineFormHeadline) setOfflineHeadline(data.offlineFormHeadline);
+            if (data.offlineFormSubheadline) setOfflineSubheadline(data.offlineFormSubheadline);
+          }
+          if (data.success && data.visitorId) {
+            setVisitorId(data.visitorId);
+            visitorIdRef.current = data.visitorId;
+            persistVisitorId(data.visitorId, effectiveBrandId);
+            if (queryBrandId && queryBrandId !== effectiveBrandId) {
+              persistVisitorId(data.visitorId, queryBrandId);
+            }
+
+            if (data.visitor?.authorName && !data.visitor.authorName.startsWith("Visitor #")) {
+              persistContactInfo(
+                data.visitor.authorName,
+                data.visitor.email,
+                data.visitor.phone,
+                effectiveBrandId
+              );
+            }
+            if (Array.isArray(data.messages)) {
+              data.messages.forEach((m: PublicMessage) => {
+                if (m.id) {
+                  seenMsgIdsRef.current.add(m.id);
+                  notifiedMsgIdsRef.current.add(m.id);
+                }
+              });
+              setMessages(data.messages);
+            }
+            setReferenceNumber(data.visitor?.referenceNumber || data.referenceNumber || null);
+            setAssignedRep(data.visitor?.assignedRepName || null);
+          }
+        } catch (err) {
+          console.error("Visitor landing failed:", err);
+        } finally {
+          isRegisteringRef.current = false;
+          setIsLandingComplete(true);
+        }
+      };
+
+      const promise = runRegistration().finally(() => {
+        if (landingInflightRef.current === promise) {
+          landingInflightRef.current = null;
+        }
+      });
+      landingInflightRef.current = promise;
+      await promise;
     };
 
     registerLanding();
-  }, [selectedBrandId, activeBrand.id]);
+  }, [isBrandResolved, selectedBrandId, activeBrand.id, tenantSlug]);
 
   // 3. Poll for bidirectional messages (respects tab visibility to prevent background lag)
   useEffect(() => {

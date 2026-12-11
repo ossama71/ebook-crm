@@ -192,15 +192,19 @@ function playHtml5Audio(uri: string, onFail?: () => void) {
 
 /**
  * Dispatches a native OS desktop notification when permitted.
+ * Uses `silent: true` so the OS does not stack a second sound on top of our synthesized chime.
  */
-export function showDesktopNotification(title: string, options?: NotificationOptions) {
+export function showDesktopNotification(title: string, options?: NotificationOptions | string) {
   try {
     if (typeof window === "undefined" || !("Notification" in window)) return;
     if (Notification.permission === "granted") {
+      const normalizedOptions: NotificationOptions =
+        typeof options === "string" ? { body: options } : options || {};
       const notif = new Notification(title, {
         icon: "/favicon.ico",
         badge: "/favicon.ico",
-        ...options,
+        silent: true,
+        ...normalizedOptions,
       });
       notif.onclick = () => {
         try {
@@ -435,15 +439,17 @@ export const MESSAGE_SOUND_PRESETS: SoundPresetDefinition[] = [
 ];
 
 const cachedPresetWavUris = new Map<string, string>();
+let lastGlobalChimeAt = 0;
+const GLOBAL_CHIME_COOLDOWN_MS = 1500;
 const lastChimeByCategory: Record<"visitor" | "message" | "chat", number> = {
   visitor: 0,
   message: 0,
   chat: 0,
 };
 const DEBOUNCE_MS_BY_CATEGORY: Record<"visitor" | "message" | "chat", number> = {
-  visitor: 1400,
-  message: 750,
-  chat: 1400,
+  visitor: 2200,
+  message: 1400,
+  chat: 2200,
 };
 
 function speakVoiceAnnouncement(kind: "visitor" | "message", brandName?: string) {
@@ -481,10 +487,14 @@ function playPresetInternal(
 ) {
   const now = Date.now();
   const minGap = DEBOUNCE_MS_BY_CATEGORY[category];
-  if (!options?.bypassDebounce && now - lastChimeByCategory[category] < minGap) {
+  if (
+    !options?.bypassDebounce &&
+    (now - lastChimeByCategory[category] < minGap || now - lastGlobalChimeAt < GLOBAL_CHIME_COOLDOWN_MS)
+  ) {
     return;
   }
   lastChimeByCategory[category] = now;
+  lastGlobalChimeAt = now;
 
   const getFallbackUri = () => {
     const cacheKey = `${category}:${preset.id}`;
