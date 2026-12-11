@@ -112,6 +112,7 @@ export default function RadarPage() {
   activeChatIdRef.current = activeChatId;
   const parallelChatIdsRef = useRef<string[]>([]);
   const lastAutoEntertainAtRef = useRef<Record<string, number>>({});
+  const returnedInteractionTimestampsRef = useRef<Record<string, number>>({});
 
   const markVisibleChatEntertainedSilently = useCallback((visitorId: string) => {
     if (!visitorId) return;
@@ -322,7 +323,13 @@ export default function RadarPage() {
             dedupedMap.set(v.id, v);
           }
         }
-        const fetchedVisitors: LiveVisitor[] = Array.from(dedupedMap.values());
+        const fetchedVisitors: LiveVisitor[] = Array.from(dedupedMap.values()).map(v => {
+          const returnedAtMs = returnedInteractionTimestampsRef.current[v.id] || 0;
+          const currentInteractionMs = v.lastInteractionAt ? new Date(v.lastInteractionAt).getTime() : 0;
+          return returnedAtMs > currentInteractionMs
+            ? { ...v, lastInteractionAt: new Date(returnedAtMs).toISOString() }
+            : v;
+        });
         setVisitors(fetchedVisitors);
 
         // Pre-warm messagesMap synchronously so opening ANY chat renders instantly on frame 1
@@ -385,6 +392,10 @@ export default function RadarPage() {
             if (isReturning) {
               returningCount++;
               newlyReturnedMap[v.id] = nowTs;
+              returnedInteractionTimestampsRef.current[v.id] = nowTs;
+              v.lastInteractionAt = new Date(
+                Math.max(nowTs, v.lastInteractionAt ? new Date(v.lastInteractionAt).getTime() : 0)
+              ).toISOString();
             }
             onlineStatusMapRef.current.set(v.id, v.isOnline);
           });
@@ -401,6 +412,21 @@ export default function RadarPage() {
 
           if (Object.keys(newlyReturnedMap).length > 0) {
             setReconnectedTimestamps(prev => ({ ...prev, ...newlyReturnedMap }));
+            setVisitors(prev =>
+              prev.map(item =>
+                newlyReturnedMap[item.id]
+                  ? {
+                      ...item,
+                      lastInteractionAt: new Date(
+                        Math.max(
+                          newlyReturnedMap[item.id],
+                          item.lastInteractionAt ? new Date(item.lastInteractionAt).getTime() : 0
+                        )
+                      ).toISOString(),
+                    }
+                  : item
+              )
+            );
           }
 
           if (brandNew.length > 0 || returningCount > 0) {
@@ -487,27 +513,53 @@ export default function RadarPage() {
           }
         });
 
-        // Clear local unread messages if someone entertained the visitor
+        // Clear local unread messages if entertained, closed, deleted, or visible on screen
+        const activeIdSet = new Set(fetchedVisitors.map(v => v.id));
+        const closedOrOtherIds = new Set<string>();
         fetchedVisitors.forEach(v => {
+          const isClaimedOther = Boolean(
+            (v.leadId || v.leadRecord) &&
+              v.assignedRepId &&
+              v.assignedRepId !== currentUser?.id &&
+              !v.joinedReps?.some(r => r.userId === currentUser?.id)
+          );
+          if (v.status === "closed" || isClaimedOther) {
+            closedOrOtherIds.add(v.id);
+          }
           if (v.entertainedAt) {
             const entertainedTs = new Date(v.entertainedAt).getTime();
             const lastMsgTs = v.lastMessage?.createdAt ? new Date(v.lastMessage.createdAt).getTime() : 0;
             if (entertainedTs >= lastMsgTs) {
-              setUnreadMessagesByChat(prev => {
-                if (!prev[v.id]) return prev;
-                const next = { ...prev };
-                delete next[v.id];
-                return next;
-              });
-              setFirstUnreadMessageByChat(prev => {
-                if (!prev[v.id]) return prev;
-                const next = { ...prev };
-                delete next[v.id];
-                return next;
-              });
+              closedOrOtherIds.add(v.id);
             }
           }
         });
+
+        setUnreadMessagesByChat(prev => {
+          let changed = false;
+          const next = { ...prev };
+          for (const key of Object.keys(next)) {
+            if (!activeIdSet.has(key) || closedOrOtherIds.has(key)) {
+              delete next[key];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+
+        if (closedOrOtherIds.size > 0) {
+          setFirstUnreadMessageByChat(prev => {
+            let changed = false;
+            const next = { ...prev };
+            closedOrOtherIds.forEach(id => {
+              if (next[id]) {
+                delete next[id];
+                changed = true;
+              }
+            });
+            return changed ? next : prev;
+          });
+        }
 
         isInitialMessagesFetchRef.current = false;
       } else {
@@ -534,7 +586,7 @@ export default function RadarPage() {
         Promise.resolve().then(() => fetchVisitors());
       }
     }
-  }, [currentUser?.role]);
+  }, [currentUser?.role, currentUser?.id]);
 
   // Fetch messages for a specific visitor (isSilent avoids flashing loading skeletons during polling)
   const fetchMessagesForVisitor = useCallback(async (visitorId: string, isSilent = false) => {
@@ -654,40 +706,6 @@ export default function RadarPage() {
     });
   }, [clearChatNotifications]);
 
-  // Synchronize browser tab document.title with unread messages and new chats
-  const totalUnreadMessages = Object.values(unreadMessagesByChat).reduce((sum, n) => sum + n, 0);
-  const hasNewChatAlert = newChatsForCollapsedCount > 0;
-
-  useEffect(() => {
-    const originalTitle = "PublishFlow — Sales Cockpit";
-    if (totalUnreadMessages === 0 && !hasNewChatAlert) {
-      document.title = originalTitle;
-      return;
-    }
-
-    const notificationTitle = totalUnreadMessages > 0
-      ? `(${totalUnreadMessages}) New Message${totalUnreadMessages > 1 ? "s" : ""} | PublishFlow`
-      : `(●) New Inbound Chat | PublishFlow`;
-
-    document.title = notificationTitle;
-
-    let isAlt = false;
-    const interval = setInterval(() => {
-      if (typeof document === "undefined") return;
-      if (document.hidden) {
-        document.title = isAlt ? notificationTitle : `⚠️ New Activity | PublishFlow`;
-        isAlt = !isAlt;
-      } else if (document.title !== notificationTitle) {
-        document.title = notificationTitle;
-      }
-    }, 1500);
-
-    return () => {
-      clearInterval(interval);
-      document.title = originalTitle;
-    };
-  }, [totalUnreadMessages, hasNewChatAlert]);
-
   // Real-time WebSocket event subscription for instant updates
   useEffect(() => {
     // 1. Instant message arrival
@@ -775,9 +793,22 @@ export default function RadarPage() {
       if (vId && payload?.isLanding) {
         const wasKnown = knownVisitorIdsRef.current.has(vId);
         const wasOffline = wasKnown && onlineStatusMapRef.current.get(vId) === false;
-        if (wasOffline && openedChatIdsRef.current.includes(vId)) {
-          const vName = payload?.visitor ? getVisitorDisplayName(payload.visitor) : "Visitor";
-          toast.info(`${vName} is back online on the website!`);
+        if (wasOffline) {
+          const nowTs = Date.now();
+          const returnIso = new Date(nowTs).toISOString();
+          returnedInteractionTimestampsRef.current[vId] = nowTs;
+          setReconnectedTimestamps(prev => ({ ...prev, [vId]: nowTs }));
+          setVisitors(prev =>
+            prev.map(v =>
+              v.id === vId
+                ? { ...v, isOnline: true, isTabFocused: true, lastInteractionAt: returnIso }
+                : v
+            )
+          );
+          if (openedChatIdsRef.current.includes(vId)) {
+            const vName = payload?.visitor ? getVisitorDisplayName(payload.visitor) : "Visitor";
+            toast.info(`${vName} is back online on the website!`);
+          }
         }
       }
       fetchVisitors();
@@ -888,6 +919,12 @@ export default function RadarPage() {
   const parallelChatIds = visibleOpenChatIds.slice(0, parallelCapacity);
   parallelChatIdsRef.current = parallelChatIds;
   const parallelChatIdsKey = parallelChatIds.join(",");
+
+  useEffect(() => {
+    if (parallelChatIdsKey || totalNotificationCount === 0) {
+      setNewChatsForCollapsedCount(0);
+    }
+  }, [parallelChatIdsKey, totalNotificationCount]);
 
   // Sync visible open chats into RadarNotificationContext so open chats never show unread/red alarms
   // while the user is actively viewing them in the foreground tab.

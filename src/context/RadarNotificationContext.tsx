@@ -89,6 +89,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
   const lastLandingChimeRef = useRef<Map<string, number>>(new Map());
   const activeVisibleChatIdsRef = useRef<Set<string>>(new Set());
   const seenWsMessageFingerprintsRef = useRef<Map<string, number>>(new Map());
+  const returnedInteractionTimestampsRef = useRef<Record<string, number>>({});
 
   const isChatVisibleOnScreen = useCallback((visitorId?: string | null) => {
     if (!visitorId || typeof document === "undefined" || document.hidden) return false;
@@ -125,7 +126,14 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
         const dedupedVisitorsMap = new Map<string, LiveVisitor>();
         for (const v of data.visitors as LiveVisitor[]) {
           if (v?.id && !dedupedVisitorsMap.has(v.id)) {
-            dedupedVisitorsMap.set(v.id, v);
+            const returnedAtMs = returnedInteractionTimestampsRef.current[v.id] || 0;
+            const currentInteractionMs = v.lastInteractionAt ? new Date(v.lastInteractionAt).getTime() : 0;
+            dedupedVisitorsMap.set(
+              v.id,
+              returnedAtMs > currentInteractionMs
+                ? { ...v, lastInteractionAt: new Date(returnedAtMs).toISOString() }
+                : v
+            );
           }
         }
         const fetchedVisitors: LiveVisitor[] = Array.from(dedupedVisitorsMap.values());
@@ -152,6 +160,13 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
           return isLead || isDirectRep || isJoinedOtherClaimed;
         };
 
+        const isClaimedByOtherRep = (v: LiveVisitor) =>
+          Boolean(
+            isLeadRecordedToAnyRep(v) &&
+              v.assignedRepId !== currentUser?.id &&
+              !v.joinedReps?.some(r => r.userId === currentUser?.id)
+          );
+
         // 1. Initial Load: Populate known IDs and seed active unassigned / my_chat visitors
         if (isInitialVisitorsFetchRef.current) {
           const initialFloorIds = new Set<string>();
@@ -176,7 +191,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
             if (v.status !== "closed" && isRecentOrOnline && !v.entertainedAt && !isChatVisibleOnScreen(v.id)) {
               if (isAssignedToMe(v)) {
                 initialMyChatIds.add(v.id);
-              } else if (!isLeadRecordedToAnyRep(v) && !v.assignedRepId) {
+              } else if (!isLeadRecordedToAnyRep(v) && (currentUser?.role === "owner" || !v.assignedRepId)) {
                 initialFloorIds.add(v.id);
               }
             }
@@ -218,6 +233,13 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
 
             if (becameOnline) {
               newlyReturnedMap[v.id] = nowTs;
+              returnedInteractionTimestampsRef.current[v.id] = nowTs;
+              v.lastInteractionAt = new Date(
+                Math.max(
+                  nowTs,
+                  v.lastInteractionAt ? new Date(v.lastInteractionAt).getTime() : 0
+                )
+              ).toISOString();
             }
 
             if (v.messages && Array.isArray(v.messages)) {
@@ -234,8 +256,8 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               return;
             }
 
-            // Pruning: if claimed as a lead to any rep or entertained, remove from floor queue
-            if (isLeadRecordedToAnyRep(v) || v.assignedRepId || v.entertainedAt) {
+            // Pruning: if claimed as an official lead to any rep or entertained, remove from floor queue
+            if (isLeadRecordedToAnyRep(v) || (v.assignedRepId && currentUser?.role !== "owner") || v.entertainedAt) {
               nextFloorIds.delete(v.id);
             }
 
@@ -244,7 +266,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               nextMyChatIds.delete(v.id);
             }
 
-            // Target 1: Unassigned Floor Visitor (stays highlighted even after leaving if nobody entertained/missed it)
+            // Target 1: Floor Visitor (notifies Owner & unassigned reps even if round-robin tagged a rep, until entertained or claimed as a Lead)
             const interactionMs = Math.max(
               v.lastInteractionAt ? new Date(v.lastInteractionAt).getTime() : 0,
               createdMs,
@@ -252,7 +274,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
             );
             const isRecentMissed = !isOnline && nowTs - interactionMs < 24 * 60 * 60 * 1000;
 
-            if (!isLeadRecordedToAnyRep(v) && !v.assignedRepId && !v.entertainedAt && (isOnline || isRecentMissed)) {
+            if (!isLeadRecordedToAnyRep(v) && (currentUser?.role === "owner" || !v.assignedRepId) && !v.entertainedAt && (isOnline || isRecentMissed)) {
               if (!nextFloorIds.has(v.id)) {
                 nextFloorIds.add(v.id);
                 if (isOnline) {
@@ -279,6 +301,33 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               }
             }
           });
+
+          // Remove any stale visitor IDs no longer returned by the API
+          for (const id of Array.from(nextFloorIds)) {
+            if (!dedupedVisitorsMap.has(id)) nextFloorIds.delete(id);
+          }
+          for (const id of Array.from(nextMyChatIds)) {
+            if (!dedupedVisitorsMap.has(id)) nextMyChatIds.delete(id);
+          }
+
+          if (Object.keys(newlyReturnedMap).length > 0) {
+            setVisitors(prev =>
+              prev.map(item =>
+                newlyReturnedMap[item.id]
+                  ? {
+                      ...item,
+                      lastInteractionAt: new Date(
+                        Math.max(
+                          newlyReturnedMap[item.id],
+                          item.lastInteractionAt ? new Date(item.lastInteractionAt).getTime() : 0
+                        )
+                      ).toISOString(),
+                    }
+                  : item
+              )
+            );
+            visitorsRef.current = fetchedVisitors;
+          }
 
           // Sync state and refs
           setNewUnassignedVisitorIds(nextFloorIds);
@@ -318,8 +367,10 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
                   return;
                 }
 
-                const isAssignedToOther = Boolean(v.assignedRepId && v.assignedRepId !== currentUser?.id);
-                if (!isAssignedToOther && v.status !== "closed") {
+                const isSuppressedForOther =
+                  isClaimedByOtherRep(v) ||
+                  (currentUser?.role !== "owner" && Boolean(v.assignedRepId && v.assignedRepId !== currentUser?.id));
+                if (!isSuppressedForOther && v.status !== "closed") {
                   setUnreadMessagesByChat(prev => ({
                     ...prev,
                     [v.id]: (prev[v.id] || 0) + 1,
@@ -341,20 +392,25 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
             }
           });
 
-          // 4. Purge messages if claimed by another rep or closed
+          // 4. Purge messages if deleted, claimed by another rep, or closed
           setUnreadMessagesByChat(prev => {
             let changed = false;
             const next = { ...prev };
-            fetchedVisitors.forEach(v => {
-              const isAssignedToOther = Boolean(v.assignedRepId && v.assignedRepId !== currentUser?.id);
-              const isClosed = v.status === "closed";
-              if (isAssignedToOther || isClosed) {
-                if (next[v.id]) {
-                  delete next[v.id];
-                  changed = true;
-                }
+            for (const existingId of Object.keys(next)) {
+              const v = dedupedVisitorsMap.get(existingId);
+              if (!v || v.status === "closed" || isChatVisibleOnScreen(existingId)) {
+                delete next[existingId];
+                changed = true;
+                continue;
               }
-            });
+              const isSuppressedForOther =
+                isClaimedByOtherRep(v) ||
+                (currentUser?.role !== "owner" && Boolean(v.assignedRepId && v.assignedRepId !== currentUser?.id));
+              if (isSuppressedForOther) {
+                delete next[existingId];
+                changed = true;
+              }
+            }
             return changed ? next : prev;
           });
 
@@ -449,9 +505,17 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
         }
 
         const targetVisitor = visitorsRef.current.find(v => v.id === msg.chatId);
-        const isAssignedToOther = Boolean(
-          targetVisitor?.assignedRepId && targetVisitor.assignedRepId !== currentUser?.id
+        const isClaimedOther = Boolean(
+          targetVisitor &&
+            (targetVisitor.leadId || targetVisitor.leadRecord) &&
+            targetVisitor.assignedRepId &&
+            targetVisitor.assignedRepId !== currentUser?.id &&
+            !targetVisitor.joinedReps?.some(r => r.userId === currentUser?.id)
         );
+        const isAssignedToOther =
+          isClaimedOther ||
+          (currentUser?.role !== "owner" &&
+            Boolean(targetVisitor?.assignedRepId && targetVisitor.assignedRepId !== currentUser?.id));
 
         if (!isAssignedToOther && now - lastSeenAt > 1200) {
           playNewMessageAlert(
@@ -476,17 +540,30 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
 
     const unsubArrived = on("visitor:arrived", (payload: any) => {
       const vId = payload?.visitorId || payload?.visitor?.id;
-      if (vId && payload?.isLanding && !isChatVisibleOnScreen(vId)) {
+      if (vId && payload?.isLanding) {
         const now = Date.now();
         const lastChime = lastLandingChimeRef.current.get(vId) || 0;
         const wasKnown = knownVisitorIdsRef.current.has(vId);
         const alreadyKnownOnline = onlineStatusMapRef.current.get(vId) === true;
-        // Only mark known offline transitions cleanly; never mark a brand-new first-time visitor as returning offline->online
-        if (wasKnown && !alreadyKnownOnline && now - lastChime > 15000) {
-          lastLandingChimeRef.current.set(vId, now);
-          onlineStatusMapRef.current.set(vId, false);
-        } else if (!wasKnown && now - lastChime > 15000) {
-          lastLandingChimeRef.current.set(vId, now);
+        // When a previously offline visitor returns, bump their interaction timestamp immediately so they sort to top
+        if (wasKnown && !alreadyKnownOnline) {
+          returnedInteractionTimestampsRef.current[vId] = now;
+          const returnIso = new Date(now).toISOString();
+          setVisitors(prev =>
+            prev.map(v =>
+              v.id === vId
+                ? { ...v, isOnline: true, isTabFocused: true, lastInteractionAt: returnIso }
+                : v
+            )
+          );
+        }
+        if (!isChatVisibleOnScreen(vId)) {
+          if (wasKnown && !alreadyKnownOnline && now - lastChime > 15000) {
+            lastLandingChimeRef.current.set(vId, now);
+            onlineStatusMapRef.current.set(vId, false);
+          } else if (!wasKnown && now - lastChime > 15000) {
+            lastLandingChimeRef.current.set(vId, now);
+          }
         }
       }
       fetchVisitors();
@@ -618,29 +695,29 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
     };
   }, [isDashboardActive, fetchVisitors, refreshAppNotifications]);
 
-  // Compute live section badges
-  const myChatsUnreadCount = visitors.reduce((sum, v) => {
+  // Compute live section badges without double-counting a visitor that is both in new*Ids and has unread messages
+  const myChatsNotificationCount = visitors.reduce((sum, v) => {
+    if (v.status === "closed" || isChatVisibleOnScreen(v.id)) return sum;
     const isLeadRecordedToMe = Boolean(
       (v.leadId || v.leadRecord) &&
         (v.assignedRepId === currentUser?.id || v.leadRecord?.assignedPersona === currentUser?.westernPersonaName)
     );
     const isJoinedByMe = v.joinedReps?.some(r => r.userId === currentUser?.id);
-    if ((isLeadRecordedToMe || isJoinedByMe) && unreadMessagesByChat[v.id]) {
-      return sum + unreadMessagesByChat[v.id];
-    }
-    return sum;
+    if (!isLeadRecordedToMe && !isJoinedByMe) return sum;
+    const unread = unreadMessagesByChat[v.id] || 0;
+    const isNewAlert = newMyChatVisitorIds.has(v.id) ? 1 : 0;
+    return sum + Math.max(unread, isNewAlert);
   }, 0);
 
-  const visitorsUnreadCount = visitors.reduce((sum, v) => {
+  const visitorsNotificationCount = visitors.reduce((sum, v) => {
+    if (v.status === "closed" || isChatVisibleOnScreen(v.id)) return sum;
     const isLeadRecordedToAnyRep = Boolean((v.leadId || v.leadRecord) && v.assignedRepId);
-    if (!isLeadRecordedToAnyRep && unreadMessagesByChat[v.id]) {
-      return sum + unreadMessagesByChat[v.id];
-    }
-    return sum;
+    if (isLeadRecordedToAnyRep) return sum;
+    const unread = unreadMessagesByChat[v.id] || 0;
+    const isNewAlert = newUnassignedVisitorIds.has(v.id) ? 1 : 0;
+    return sum + Math.max(unread, isNewAlert);
   }, 0);
 
-  const myChatsNotificationCount = myChatsUnreadCount + newMyChatVisitorIds.size;
-  const visitorsNotificationCount = visitorsUnreadCount + newUnassignedVisitorIds.size;
   const totalNotificationCount = myChatsNotificationCount + visitorsNotificationCount;
 
   // Active chats count
@@ -657,16 +734,35 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
     return (isLeadRecordedToMe || isJoinedByMe) && v.status !== "closed";
   }).length;
 
-  // Update document title with notification count (only on dashboard routes)
+  // Single authoritative browser tab document.title updater across dashboard routes
   useEffect(() => {
     if (typeof document === "undefined" || typeof window === "undefined") return;
+    const originalTitle = "PublishFlow — Sales Cockpit";
     if (!window.location.pathname.startsWith("/dashboard")) return;
 
-    if (totalNotificationCount > 0) {
-      document.title = `(${totalNotificationCount}) New Activity | PublishFlow`;
-    } else {
-      document.title = "PublishFlow — Sales Cockpit";
+    if (totalNotificationCount <= 0) {
+      document.title = originalTitle;
+      return;
     }
+
+    const activeTitle = `(${totalNotificationCount}) New Message${totalNotificationCount > 1 ? "s" : ""} | PublishFlow`;
+    document.title = activeTitle;
+
+    let isAlt = false;
+    const interval = setInterval(() => {
+      if (typeof document === "undefined") return;
+      if (document.hidden) {
+        document.title = isAlt ? activeTitle : `⚠️ New Activity | PublishFlow`;
+        isAlt = !isAlt;
+      } else if (document.title !== activeTitle) {
+        document.title = activeTitle;
+      }
+    }, 1500);
+
+    return () => {
+      clearInterval(interval);
+      document.title = originalTitle;
+    };
   }, [totalNotificationCount]);
 
   // Clearing actions

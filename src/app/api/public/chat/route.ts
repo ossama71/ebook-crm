@@ -43,7 +43,7 @@ const DEFAULT_SETTINGS: any = {
   enablePagePathTracking: true,
   enableBlacklistFilter: false,
   enableGeoIpLookup: false,
-  routingMode: "round_robin",
+  routingMode: "manual",
   strictBrandRouting: false,
   maxConcurrentChatsPerRep: 10,
   unassignedLeadRouting: "pool",
@@ -1472,11 +1472,32 @@ export async function POST(request: NextRequest) {
               approvalStatus: "approved",
               floorAvailability: "online",
             },
-            take: 20,
+            select: {
+              id: true,
+              role: true,
+              westernPersonaName: true,
+              realFullName: true,
+              assignedBrandId: true,
+              assignedBrandIds: true,
+            },
+            take: 25,
           });
 
-          if (activeUsers.length > 0) {
-            const firstRep = activeUsers[0];
+          const brandMatchingReps = activeUsers.filter((u) => {
+            if (u.role === "owner") return false;
+            if (!brand?.id) return true;
+            if (u.assignedBrandId === brand.id) return true;
+            if (u.assignedBrandIds) {
+              try {
+                const parsed = JSON.parse(u.assignedBrandIds);
+                if (Array.isArray(parsed) && parsed.includes(brand.id)) return true;
+              } catch {}
+            }
+            return false;
+          });
+
+          const firstRep = brandMatchingReps[0];
+          if (firstRep) {
             assignedRepId = firstRep.id;
             assignedRepName = firstRep.westernPersonaName || firstRep.realFullName;
             initialStatus = message?.trim() ? "active_chat" : "browsing";
@@ -2031,7 +2052,11 @@ export async function GET(request: NextRequest) {
 
       if (visitor) {
         cancelPendingVisitorLeaveSummary(visitorId);
-        const wasOfflineOrClosed = !visitor.isOnline || visitor.status === "closed";
+        const wsPresence = wsHub.getVisitorPresence(visitor.id);
+        const wasOfflineOrClosed =
+          !visitor.isOnline ||
+          visitor.status === "closed" ||
+          wsPresence?.isOnline === false;
         const needsLastActiveTouch = Date.now() - new Date(visitor.lastActive).getTime() > 8000;
 
         if (wasOfflineOrClosed) {
