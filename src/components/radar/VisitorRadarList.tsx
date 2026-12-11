@@ -441,7 +441,7 @@ export function VisitorRadarList({
             const unread = isOpenInArena ? 0 : unreadMessagesByChat[visitor.id] || 0;
             const isNotifiedChat =
               !isOpenInArena &&
-              Boolean((unread > 0 && !visitor.entertainedAt) || notifiedVisitorIds?.has(visitor.id));
+              Boolean(unread > 0 || notifiedVisitorIds?.has(visitor.id));
             const brandColor = resolveBrandColor(visitor, brands);
             const lastTime = formatVisitorLastTime(visitor);
             const isDeletingThis = deletingVisitorId === visitor.id;
@@ -481,7 +481,7 @@ export function VisitorRadarList({
                         Open
                       </span>
                     )}
-                    {unread > 0 && !visitor.entertainedAt ? (
+                    {unread > 0 ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white font-bold text-[9px] shrink-0 shadow-2xs">
                         <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
                         <span>{unread} new</span>

@@ -269,7 +269,6 @@ export default function ChatDemoPage() {
   const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const isWidgetOpenRef = useRef<boolean>(!isEmbedded);
-  const [pokeNotice, setPokeNotice] = useState<string | null>(null);
 
   // Online Voice Call (WebRTC) State & Refs
   const [visitorCall, setVisitorCall] = useState<VisitorVoiceCallState | null>(null);
@@ -724,8 +723,6 @@ export default function ChatDemoPage() {
                   navigator.vibrate([220, 80, 220, 80, 220]);
                 }
               } catch {}
-              setPokeNotice(`${senderName}: ${pokeText}`);
-              setTimeout(() => setPokeNotice(null), 5000);
               if (typeof window !== "undefined" && window.parent !== window) {
                 try {
                   window.parent.postMessage(
@@ -1589,23 +1586,6 @@ export default function ChatDemoPage() {
               type="button"
               onClick={() => setEmailTranscriptSuccess(null)}
               className="text-emerald-700 hover:text-emerald-900"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Rep Attention Poke Banner */}
-        {pokeNotice && (
-          <div className="bg-indigo-600 text-white px-3.5 py-2 text-xs font-semibold flex items-center justify-between gap-2 animate-pulse shrink-0">
-            <span className="flex items-center gap-2 truncate">
-              <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <span className="truncate">{pokeNotice}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setPokeNotice(null)}
-              className="text-white/80 hover:text-white shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
