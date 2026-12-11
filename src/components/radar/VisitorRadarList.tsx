@@ -180,27 +180,28 @@ export function VisitorRadarList({
 
   // Sort visitors:
   // 1. Online visitors ALWAYS come before offline visitors
-  // 2. Most recent message or arrival/reconnect activity ALWAYS sorts directly to the top
+  // 2. Most recent visit (landing/revisit) or message timestamp ALWAYS sorts directly to the top.
+  //    Never depend on unread/reconnected UI flags that clear when clicked, so opening a chat keeps its exact place.
   const sortedVisitors = [...filteredVisitors].sort((a, b) => {
     // 1. Online status: online visitors always come before offline visitors
     if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
 
+    const interactionA = a.lastInteractionAt ? new Date(a.lastInteractionAt).getTime() : 0;
+    const interactionB = b.lastInteractionAt ? new Date(b.lastInteractionAt).getTime() : 0;
+
     const msgTimeA = a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0;
     const msgTimeB = b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0;
 
-    const retA = reconnectedTimestamps[a.id] || 0;
-    const retB = reconnectedTimestamps[b.id] || 0;
+    const createdA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const createdB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
 
-    // For visitors with chat history, sort by latest message or recent reconnect so passive
-    // background tab polling on idle older chats never pushes them ahead of newer messages.
-    const activeTimeA = new Date(a.lastActive).getTime() || 0;
-    const activeTimeB = new Date(b.lastActive).getTime() || 0;
-
-    const timeA = Math.max(msgTimeA, retA, msgTimeA === 0 ? activeTimeA : 0);
-    const timeB = Math.max(msgTimeB, retB, msgTimeB === 0 ? activeTimeB : 0);
+    const timeA = Math.max(interactionA, msgTimeA, createdA);
+    const timeB = Math.max(interactionB, msgTimeB, createdB);
 
     if (timeB !== timeA) return timeB - timeA;
-    return activeTimeB - activeTimeA;
+    const activeFallbackA = new Date(a.lastActive).getTime() || 0;
+    const activeFallbackB = new Date(b.lastActive).getTime() || 0;
+    return activeFallbackB - activeFallbackA;
   });
 
   const myChatsCount = visitors.filter(v => {

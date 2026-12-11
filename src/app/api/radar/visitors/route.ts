@@ -374,6 +374,18 @@ export async function GET(request: NextRequest) {
           }
         : undefined;
 
+      const revisitMsgs = (v.chatMessages || []).filter(
+        (m: any) => m.senderType === "system" && m.content === "Visitor visited again"
+      );
+      const latestRevisitMs =
+        revisitMsgs.length > 0
+          ? new Date(revisitMsgs[revisitMsgs.length - 1].createdAt).getTime()
+          : 0;
+      const latestMsgMs = lastMsg ? new Date(lastMsg.createdAt).getTime() : 0;
+      const lastInteractionAt = new Date(
+        Math.max(v.createdAt.getTime(), latestRevisitMs, latestMsgMs)
+      ).toISOString();
+
       let followupReminder = undefined;
       if (v.followupJson) {
         try {
@@ -466,6 +478,7 @@ export async function GET(request: NextRequest) {
         messages: formattedChatMessages,
         lastMessage,
         createdAt: v.createdAt.toISOString(),
+        lastInteractionAt,
         lastActive: v.lastActive.toISOString(),
         typingText: v.typingText || undefined,
         ispOrOrg: v.ispOrOrg || undefined,

@@ -395,8 +395,8 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
       if (msg.id && knownMessageIdsRef.current.has(msg.id)) return;
       if (!msg.id && now - lastSeenAt < 2500) return;
 
-      // Optimistically update lastMessage + lastActive on visitors list for instant ordering
-      if (msg.chatId && msg.senderType !== "system") {
+      // Optimistically bump lastMessage, lastInteractionAt & lastActive on visitors list for instant ordering
+      if (msg.chatId && (msg.senderType !== "system" || msg.content === "Visitor visited again")) {
         const msgCreatedIso = msg.createdAt || new Date().toISOString();
         setVisitors(prev =>
           prev.map(v =>
@@ -404,14 +404,19 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               ? {
                   ...v,
                   lastActive: msgCreatedIso,
-                  lastMessage: {
-                    id: msg.id || `ws-${now}`,
-                    content: msg.content || "",
-                    senderType: msg.senderType,
-                    senderName: msg.senderName || "Visitor",
-                    timestamp: msg.timestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                    createdAt: msgCreatedIso,
-                  },
+                  lastInteractionAt: msgCreatedIso,
+                  ...(msg.senderType !== "system"
+                    ? {
+                        lastMessage: {
+                          id: msg.id || `ws-${now}`,
+                          content: msg.content || "",
+                          senderType: msg.senderType,
+                          senderName: msg.senderName || "Visitor",
+                          timestamp: msg.timestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                          createdAt: msgCreatedIso,
+                        },
+                      }
+                    : {}),
                 }
               : v
           )

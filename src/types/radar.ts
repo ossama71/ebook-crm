@@ -108,6 +108,7 @@ export interface LiveVisitor {
   leadOwnerRepName?: string;
   isCoveringForOfflineRep?: boolean;
   createdAt?: string;
+  lastInteractionAt?: string;
   pastSessions?: PastVisitorSession[];
 }
 

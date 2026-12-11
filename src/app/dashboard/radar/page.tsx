@@ -722,8 +722,8 @@ export default function RadarPage() {
         };
       });
 
-      // Optimistically bump lastMessage & lastActive so the sidebar moves this chat to top instantly
-      if (msg.senderType !== "system") {
+      // Optimistically bump lastMessage, lastInteractionAt & lastActive so the sidebar moves this chat to top instantly
+      if (msg.senderType !== "system" || msg.content === "Visitor visited again") {
         const msgCreatedIso = msg.createdAt || new Date().toISOString();
         setVisitors(prev =>
           prev.map(v =>
@@ -731,14 +731,19 @@ export default function RadarPage() {
               ? {
                   ...v,
                   lastActive: msgCreatedIso,
-                  lastMessage: {
-                    id: msg.id || `ws-${Date.now()}`,
-                    content: msg.content || "",
-                    senderType: msg.senderType,
-                    senderName: msg.senderName || "Visitor",
-                    timestamp: msg.timestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                    createdAt: msgCreatedIso,
-                  },
+                  lastInteractionAt: msgCreatedIso,
+                  ...(msg.senderType !== "system"
+                    ? {
+                        lastMessage: {
+                          id: msg.id || `ws-${Date.now()}`,
+                          content: msg.content || "",
+                          senderType: msg.senderType,
+                          senderName: msg.senderName || "Visitor",
+                          timestamp: msg.timestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                          createdAt: msgCreatedIso,
+                        },
+                      }
+                    : {}),
                 }
               : v
           )
@@ -1129,6 +1134,7 @@ export default function RadarPage() {
           ? {
               ...v,
               lastActive: sentIso,
+              lastInteractionAt: sentIso,
               entertainedAt: sentIso,
               lastMessage: {
                 id: tempId,
