@@ -368,14 +368,19 @@ export default function RadarPage() {
           const nowTs = Date.now();
 
           fetchedVisitors.forEach(v => {
+            const wasKnown = knownVisitorIdsRef.current.has(v.id);
             const wasOnline = onlineStatusMapRef.current.get(v.id);
             const lastActiveMs = new Date(v.lastActive).getTime();
+            const createdMs = v.createdAt ? new Date(v.createdAt).getTime() : 0;
+            const isFirstSession = !createdMs || nowTs - createdMs < 20000;
             const isFreshActivity = !Number.isNaN(lastActiveMs) && nowTs - lastActiveMs < 90000;
             const isReturning =
+              wasKnown &&
               wasOnline === false &&
               Boolean(v.isOnline) &&
               v.isTabFocused !== false &&
-              isFreshActivity;
+              isFreshActivity &&
+              !isFirstSession;
 
             if (isReturning) {
               returningCount++;
@@ -763,8 +768,8 @@ export default function RadarPage() {
     const unsubArrived = on("visitor:arrived", (payload: any) => {
       const vId = payload?.visitorId || payload?.visitor?.id;
       if (vId && payload?.isLanding) {
-        const wasOffline = onlineStatusMapRef.current.get(vId) === false;
-        onlineStatusMapRef.current.set(vId, false);
+        const wasKnown = knownVisitorIdsRef.current.has(vId);
+        const wasOffline = wasKnown && onlineStatusMapRef.current.get(vId) === false;
         if (wasOffline && openedChatIdsRef.current.includes(vId)) {
           const vName = payload?.visitor ? getVisitorDisplayName(payload.visitor) : "Visitor";
           toast.info(`${vName} is back online on the website!`);
@@ -1861,7 +1866,7 @@ export default function RadarPage() {
                       No Active Conversations Opened
                     </h3>
                     <p className="text-xs text-slate-500 mb-6 leading-relaxed">
-                      Select an incoming author conversation or live browsing visitor from the radar queue on the left to start live negotiations.
+                      Select an incoming visitor conversation or live browsing visitor from the radar queue on the left to start live negotiations.
                     </p>
 
                     <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-left space-y-2 mb-6">

@@ -697,7 +697,7 @@ export function SalesChatArena({
         </div>
         <h3 className="text-base font-extrabold text-slate-800">No Chat Selected</h3>
         <p className="text-xs text-slate-400 max-w-sm mt-1.5 leading-relaxed">
-          Select an author from the left sidebar to open a conversation window, or claim a fresh
+          Select a visitor from the left sidebar to open a conversation window, or claim a fresh
           inbound visitor from the floor.
         </p>
       </div>
@@ -1519,7 +1519,7 @@ export function SalesChatArena({
             <div className="flex items-center gap-2">
               <History className="w-3.5 h-3.5 text-amber-700 shrink-0" />
               <span className="font-bold text-amber-950">
-                Returning Author ({pastVisitorSessions.length} Past Conversation{pastVisitorSessions.length > 1 ? "s" : ""})
+                Returning Visitor ({pastVisitorSessions.length} Past Conversation{pastVisitorSessions.length > 1 ? "s" : ""})
               </span>
               <span className="text-[10px] bg-amber-200/80 text-amber-800 font-extrabold px-1.5 py-0.5 rounded-full uppercase tracking-wider">
                 Cross-Session History
@@ -1855,15 +1855,20 @@ export function SalesChatArena({
               );
             }
 
-          // 4C. Author Message (Left)
+          // 4C. Visitor / Customer Message (Left)
           if (isAuthorSender) {
-            const authorLabel = isVisitorLead(visitor) ? displayName : (msg.senderName.startsWith("Visitor") ? msg.senderName : displayName);
+            const rawVisitorLabel = isVisitorLead(visitor)
+              ? displayName
+              : msg.senderName.startsWith("Visitor")
+              ? msg.senderName
+              : displayName;
+            const visitorLabel = /^Author$/i.test((rawVisitorLabel || "").trim()) ? "Visitor" : rawVisitorLabel;
             return (
               <React.Fragment key={msg.id}>
                 {unreadDivider}
                 <div className="flex items-start gap-2 max-w-md">
                   <div className="w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-bold text-[9px] flex items-center justify-center shrink-0">
-                    {authorLabel
+                    {visitorLabel
                       .split(" ")
                       .map(n => n[0])
                       .join("")
@@ -1882,7 +1887,7 @@ export function SalesChatArena({
                       )}
                     </div>
                     <span className="text-[9px] text-slate-400 block mt-0.5 ml-1 font-mono">
-                      {authorLabel} &bull; {msg.timestamp}
+                      {visitorLabel} &bull; {msg.timestamp}
                     </span>
                   </div>
                 </div>
@@ -2494,7 +2499,7 @@ export function SalesChatArena({
             </div>
 
             <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs text-slate-700">
-              Author: <strong className="text-slate-900">{displayName}</strong> &bull; Brand: <strong>{visitor?.brandName}</strong>
+              Visitor: <strong className="text-slate-900">{displayName}</strong> &bull; Brand: <strong>{visitor?.brandName}</strong>
             </div>
 
             <div className="space-y-2">

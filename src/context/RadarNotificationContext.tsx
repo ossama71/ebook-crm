@@ -193,11 +193,19 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
 
           fetchedVisitors.forEach(v => {
             const isOnline = Boolean(v.isOnline);
+            const wasKnown = knownVisitorIdsRef.current.has(v.id);
             const wasOnline = onlineStatusMapRef.current.get(v.id);
             const lastActiveMs = new Date(v.lastActive).getTime();
+            const createdMs = v.createdAt ? new Date(v.createdAt).getTime() : 0;
+            const isFirstSession = !createdMs || nowTs - createdMs < 20000;
             const isFreshActivity = !Number.isNaN(lastActiveMs) && nowTs - lastActiveMs < 90000;
             const becameOnline =
-              wasOnline === false && isOnline && v.isTabFocused !== false && isFreshActivity;
+              wasKnown &&
+              wasOnline === false &&
+              isOnline &&
+              v.isTabFocused !== false &&
+              isFreshActivity &&
+              !isFirstSession;
 
             knownVisitorIdsRef.current.add(v.id);
             onlineStatusMapRef.current.set(v.id, isOnline);
@@ -449,11 +457,14 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
       if (vId && payload?.isLanding && !isChatVisibleOnScreen(vId)) {
         const now = Date.now();
         const lastChime = lastLandingChimeRef.current.get(vId) || 0;
+        const wasKnown = knownVisitorIdsRef.current.has(vId);
         const alreadyKnownOnline = onlineStatusMapRef.current.get(vId) === true;
-        if (!alreadyKnownOnline && now - lastChime > 15000) {
+        // Only mark known offline transitions cleanly; never mark a brand-new first-time visitor as returning offline->online
+        if (wasKnown && !alreadyKnownOnline && now - lastChime > 15000) {
           lastLandingChimeRef.current.set(vId, now);
-          // Mark offline->online transition so fetchVisitors detects genuine tab landing & rings once
           onlineStatusMapRef.current.set(vId, false);
+        } else if (!wasKnown && now - lastChime > 15000) {
+          lastLandingChimeRef.current.set(vId, now);
         }
       }
       fetchVisitors();

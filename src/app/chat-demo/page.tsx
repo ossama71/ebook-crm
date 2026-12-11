@@ -1315,7 +1315,7 @@ export default function ChatDemoPage() {
         body: JSON.stringify({
           action: "offline_inquiry",
           brandId: selectedBrandId || activeBrand.id,
-          authorName: offlineName.trim() || "Author",
+          authorName: offlineName.trim() || "Visitor",
           email: offlineEmail.trim(),
           message: offlineInquiryText.trim(),
           currentUrl: "/chat",

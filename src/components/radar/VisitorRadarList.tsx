@@ -551,7 +551,7 @@ export function VisitorRadarList({
                         visitor.lastMessage.content
                       ) && (
                       <span className="font-medium text-slate-600">
-                        {visitor.lastMessage.senderType === "author" ? "Author:" : "Rep:"}{" "}
+                        {visitor.lastMessage.senderType === "author" ? "Visitor:" : "Rep:"}{" "}
                       </span>
                     )}
                     {visitor.lastMessage.content.replace(

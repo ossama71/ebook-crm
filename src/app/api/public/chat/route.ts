@@ -1758,7 +1758,7 @@ export async function POST(request: NextRequest) {
             fileAttachmentJson: serializedVisitorAttachment,
           },
         });
-        await syncMessageToLeadHistory(visitor.id, visitor.authorName || "Author", message.trim(), createdMsg.createdAt, visitor);
+        await syncMessageToLeadHistory(visitor.id, visitor.authorName || "Visitor", message.trim(), createdMsg.createdAt, visitor);
 
         // Only announce floor coverage if the lead genuinely belongs to an actual human user who is offline
         if (genuineCloserUser && !isCandidateRepOnline && candidateRepName) {
