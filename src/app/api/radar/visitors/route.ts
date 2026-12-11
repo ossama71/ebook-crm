@@ -181,7 +181,11 @@ export async function GET(request: NextRequest) {
     });
     const userMap = new Map<string, { id: string; name: string }>();
     for (const u of allUsers) {
-      userMap.set(u.id, { id: u.id, name: u.westernPersonaName || u.realFullName });
+      const cleanName =
+        u.westernPersonaName && u.westernPersonaName !== "Pending Assignment"
+          ? u.westernPersonaName
+          : u.realFullName;
+      userMap.set(u.id, { id: u.id, name: cleanName });
     }
 
     const leadById = new Map<string, any>();

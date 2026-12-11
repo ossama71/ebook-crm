@@ -191,42 +191,94 @@ export async function POST(request: NextRequest) {
 
     const parsedExpectedPurchaseDate = expectedPurchaseDate ? new Date(expectedPurchaseDate) : null;
 
-    // Resolve Closer Persona & ID for this brand (every lead always has a brand and a sales rep)
-    let resolvedCloserId: string | null = sessionUser.id;
-    let closerPersona = inputAssignedPersona || sessionUser.westernPersonaName || sessionUser.realFullName;
-    if (inputAssignedPersona) {
-      const matchedRep = await prisma.user.findFirst({
-        where: {
-          OR: [
-            { westernPersonaName: inputAssignedPersona },
-            { realFullName: inputAssignedPersona },
-          ],
-          isActive: true,
-        },
-        select: { id: true },
-      });
-      if (matchedRep) {
-        resolvedCloserId = matchedRep.id;
-      } else {
-        const personaRow = await prisma.brandPersona.findFirst({
-          where: { pseudonymName: inputAssignedPersona },
-          select: { userId: true },
-        });
-        if (personaRow) {
-          resolvedCloserId = personaRow.userId;
+    // Resolve Closer Persona & ID for this brand
+    const sanitizePersonaName = (val?: string | null) => {
+      const trimmed = val?.trim();
+      if (!trimmed || trimmed === "Pending Assignment" || trimmed === "Senior Closer" || trimmed === "Unassigned") {
+        return "";
+      }
+      return trimmed;
+    };
+
+    const isGeneralPool = routingDestination === "general_pool";
+    let resolvedCloserId: string | null = isGeneralPool ? null : sessionUser.id;
+    let closerPersona = isGeneralPool
+      ? "Unassigned Cold Pool"
+      : sanitizePersonaName(inputAssignedPersona) ||
+        sanitizePersonaName(sessionUser.westernPersonaName) ||
+        sessionUser.realFullName;
+
+    if (!isGeneralPool) {
+      let currentRepBrandPseudo = "";
+      if (resolvedBrandId) {
+        const bp = await prisma.brandPersona.findUnique({
+          where: {
+            userId_brandId: {
+              userId: sessionUser.id,
+              brandId: resolvedBrandId,
+            },
+          },
+        }).catch(() => null);
+        if (bp?.pseudonymName && sanitizePersonaName(bp.pseudonymName)) {
+          currentRepBrandPseudo = bp.pseudonymName.trim();
         }
       }
-    } else if (!inputAssignedPersona && resolvedBrandId) {
-      const brandPersona = await prisma.brandPersona.findUnique({
-        where: {
-          userId_brandId: {
-            userId: sessionUser.id,
-            brandId: resolvedBrandId,
+
+      const defaultSelfPersona =
+        currentRepBrandPseudo ||
+        sanitizePersonaName(sessionUser.westernPersonaName) ||
+        sessionUser.realFullName;
+
+      const requestedPersona = sanitizePersonaName(inputAssignedPersona);
+      const isSupervisor = sessionUser.role === "owner" || sessionUser.role === "sales_lead";
+      const explicitCloserId =
+        typeof body.assignedCloserId === "string" && body.assignedCloserId.trim()
+          ? body.assignedCloserId.trim()
+          : "";
+
+      if (isSupervisor && explicitCloserId && explicitCloserId !== sessionUser.id) {
+        const targetRep = await prisma.user.findUnique({
+          where: { id: explicitCloserId },
+          select: { id: true, westernPersonaName: true, realFullName: true },
+        }).catch(() => null);
+        if (targetRep) {
+          resolvedCloserId = targetRep.id;
+          closerPersona =
+            requestedPersona ||
+            sanitizePersonaName(targetRep.westernPersonaName) ||
+            targetRep.realFullName;
+        }
+      } else if (
+        isSupervisor &&
+        requestedPersona &&
+        requestedPersona.toLowerCase() !== defaultSelfPersona.toLowerCase() &&
+        requestedPersona.toLowerCase() !== sessionUser.realFullName.toLowerCase()
+      ) {
+        const matchedRep = await prisma.user.findFirst({
+          where: {
+            OR: [
+              { westernPersonaName: requestedPersona },
+              { realFullName: requestedPersona },
+            ],
+            isActive: true,
           },
-        },
-      });
-      if (brandPersona?.pseudonymName) {
-        closerPersona = brandPersona.pseudonymName;
+          select: { id: true },
+        });
+        if (matchedRep) {
+          resolvedCloserId = matchedRep.id;
+        } else {
+          const personaRow = await prisma.brandPersona.findFirst({
+            where: { pseudonymName: requestedPersona },
+            select: { userId: true },
+          });
+          if (personaRow) {
+            resolvedCloserId = personaRow.userId;
+          }
+        }
+        closerPersona = requestedPersona;
+      } else {
+        resolvedCloserId = sessionUser.id;
+        closerPersona = requestedPersona || defaultSelfPersona;
       }
     }
 

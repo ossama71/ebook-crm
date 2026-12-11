@@ -316,6 +316,22 @@ export async function notifyLeadEntertained(params: {
   }
 
   const actorDisplay = formatRepWithRealName(params.actorPersonaName, params.actorRealName);
+  let resolvedOwnerName =
+    params.leadOwnerName && params.leadOwnerName !== "Pending Assignment"
+      ? params.leadOwnerName.trim()
+      : "";
+  if (!resolvedOwnerName) {
+    const ownerUser = await prisma.user
+      .findUnique({
+        where: { id: params.leadOwnerId },
+        select: { westernPersonaName: true, realFullName: true },
+      })
+      .catch(() => null);
+    resolvedOwnerName =
+      (ownerUser?.westernPersonaName && ownerUser.westernPersonaName !== "Pending Assignment"
+        ? ownerUser.westernPersonaName
+        : ownerUser?.realFullName) || "Assigned Rep";
+  }
   const hourBucket = new Date().toISOString().slice(0, 13);
   const verb =
     params.actionKind === "joined"
@@ -349,8 +365,8 @@ export async function notifyLeadEntertained(params: {
     roleScope: "owner",
     category: "lead_coverage",
     severity: "info",
-    title: `Floor Coverage: ${actorDisplay} assisted ${params.leadOwnerName || "Away Rep"}'s lead`,
-    message: `${actorDisplay} ${verb} ${params.visitorName} (${params.brandName}) while ${params.leadOwnerName || "lead owner"} was away.`,
+    title: `Floor Coverage: ${actorDisplay} assisted ${resolvedOwnerName}'s lead`,
+    message: `${actorDisplay} ${verb} ${params.visitorName} (${params.brandName}) while ${resolvedOwnerName} was away.`,
     brandName: params.brandName,
     leadId: params.leadId || null,
     visitorId: params.visitorId,

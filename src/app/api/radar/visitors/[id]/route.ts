@@ -334,7 +334,7 @@ export async function PATCH(
               },
               select: { id: true, closerId: true, closerPersona: true, authorName: true, brandName: true },
             });
-        if (ownerLead?.closerId && ownerLead.closerId !== sessionUser.id) {
+        if (sessionUser.role !== "owner" && ownerLead?.closerId && ownerLead.closerId !== sessionUser.id) {
           await notifyLeadEntertained({
             visitorId: id,
             visitorName: ownerLead.authorName || visitor.authorName,

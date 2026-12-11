@@ -134,9 +134,13 @@ export function VisitorRadarList({
   // Filter visitors based on tab and search (mutually exclusive: My Chats vs Visitors)
   const filteredVisitors = visitors.filter(v => {
     const isLeadRecordedToAnyRep = Boolean((v.leadId || v.leadRecord) && v.assignedRepId);
+    const hasValidPersonalPseudo = Boolean(
+      currentUser?.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment"
+    );
     const isLeadRecordedToMe = Boolean(
       isLeadRecordedToAnyRep &&
-        (v.assignedRepId === currentUser?.id || v.leadRecord?.assignedPersona === currentUser?.westernPersonaName)
+        (v.assignedRepId === currentUser?.id ||
+          (hasValidPersonalPseudo && v.leadRecord?.assignedPersona === currentUser?.westernPersonaName))
     );
     const isJoinedByMe =
       isLeadRecordedToAnyRep &&
@@ -204,9 +208,13 @@ export function VisitorRadarList({
 
   const myChatsCount = visitors.filter(v => {
     const isLeadRecordedToAnyRep = Boolean((v.leadId || v.leadRecord) && v.assignedRepId);
+    const hasValidPersonalPseudo = Boolean(
+      currentUser?.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment"
+    );
     const isLeadRecordedToMe = Boolean(
       isLeadRecordedToAnyRep &&
-        (v.assignedRepId === currentUser?.id || v.leadRecord?.assignedPersona === currentUser?.westernPersonaName)
+        (v.assignedRepId === currentUser?.id ||
+          (hasValidPersonalPseudo && v.leadRecord?.assignedPersona === currentUser?.westernPersonaName))
     );
     const isJoinedByMe =
       isLeadRecordedToAnyRep &&

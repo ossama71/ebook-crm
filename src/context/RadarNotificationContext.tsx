@@ -146,11 +146,15 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
         const isLeadRecordedToAnyRep = (v: LiveVisitor) =>
           Boolean((v.leadId || v.leadRecord) && v.assignedRepId);
 
+        const hasValidPersonalPseudo = Boolean(
+          currentUser?.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment"
+        );
         const isAssignedToMe = (v: LiveVisitor) => {
           if (!currentUser) return false;
           const isLead = Boolean(
             (v.leadId || v.leadRecord) &&
-              (v.assignedRepId === currentUser.id || v.leadRecord?.assignedPersona === currentUser.westernPersonaName)
+              (v.assignedRepId === currentUser.id ||
+                (hasValidPersonalPseudo && v.leadRecord?.assignedPersona === currentUser.westernPersonaName))
           );
           const isDirectRep = v.assignedRepId === currentUser.id;
           const isJoinedOtherClaimed =

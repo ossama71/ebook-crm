@@ -521,28 +521,35 @@ async function ensureOfficialLead({
 
     if (visitor.assignedRepId) {
       assignedCloserId = visitor.assignedRepId;
-      assignedCloserPersona = visitor.assignedRepName || "Senior Acquisitions Specialist";
+      assignedCloserPersona =
+        visitor.assignedRepName && visitor.assignedRepName !== "Pending Assignment"
+          ? visitor.assignedRepName
+          : "Senior Acquisitions Specialist";
       assignedStage = "Hot Assigned";
       assignedDestination = "myself";
     } else {
       const routingPolicy = settings?.unassignedLeadRouting || "pool";
-      // Every lead always resolves a valid sales rep; routing policy decides Follow-ups vs Lead Pool
-      const fallbackRep = await prisma.user.findFirst({
-        where: {
-          isActive: true,
-          approvalStatus: "approved",
-          role: { in: ["sales_rep", "sales_lead", "owner"] },
-        },
-        orderBy: { createdAt: "asc" },
-      });
-      if (fallbackRep) {
-        assignedCloserId = fallbackRep.id;
-        assignedCloserPersona = fallbackRep.westernPersonaName || fallbackRep.realFullName;
-      }
       if (routingPolicy === "first_available") {
+        const fallbackRep = await prisma.user.findFirst({
+          where: {
+            isActive: true,
+            approvalStatus: "approved",
+            role: { in: ["sales_rep", "sales_lead", "owner"] },
+          },
+          orderBy: { createdAt: "asc" },
+        });
+        if (fallbackRep) {
+          assignedCloserId = fallbackRep.id;
+          assignedCloserPersona =
+            fallbackRep.westernPersonaName && fallbackRep.westernPersonaName !== "Pending Assignment"
+              ? fallbackRep.westernPersonaName
+              : fallbackRep.realFullName;
+        }
         assignedStage = "Hot Assigned";
         assignedDestination = "myself";
       } else {
+        assignedCloserId = null;
+        assignedCloserPersona = "Unassigned Cold Pool";
         assignedStage = "Cold Lead Pool";
         assignedDestination = "general_pool";
       }
@@ -1499,7 +1506,10 @@ export async function POST(request: NextRequest) {
           const firstRep = brandMatchingReps[0];
           if (firstRep) {
             assignedRepId = firstRep.id;
-            assignedRepName = firstRep.westernPersonaName || firstRep.realFullName;
+            assignedRepName =
+              firstRep.westernPersonaName && firstRep.westernPersonaName !== "Pending Assignment"
+                ? firstRep.westernPersonaName
+                : firstRep.realFullName;
             initialStatus = message?.trim() ? "active_chat" : "browsing";
           }
         }

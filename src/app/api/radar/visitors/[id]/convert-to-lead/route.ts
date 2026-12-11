@@ -80,7 +80,11 @@ export async function POST(
     } = body;
 
     // Resolve closer persona for visitor's brand
-    let closerPersona = sessionUser.realFullName;
+    const cleanSelfPersona =
+      sessionUser.westernPersonaName && sessionUser.westernPersonaName !== "Pending Assignment"
+        ? sessionUser.westernPersonaName
+        : sessionUser.realFullName;
+    let closerPersona = cleanSelfPersona;
     if (visitor.brandId) {
       const brandPersona = await prisma.brandPersona.findUnique({
         where: {
@@ -90,10 +94,8 @@ export async function POST(
           },
         },
       });
-      if (brandPersona?.pseudonymName) {
+      if (brandPersona?.pseudonymName && brandPersona.pseudonymName !== "Pending Assignment") {
         closerPersona = brandPersona.pseudonymName;
-      } else if (sessionUser.westernPersonaName) {
-        closerPersona = sessionUser.westernPersonaName;
       }
     }
 

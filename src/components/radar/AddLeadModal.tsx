@@ -134,8 +134,27 @@ export function AddLeadModal({
   const [publishingPlatforms, setPublishingPlatforms] = useState<string[]>([]);
   const [servicesSelected, setServicesSelected] = useState<string[]>([]);
 
+  const auth = useAuth();
+  const brands = Array.isArray(auth?.brands) ? auth.brands : [];
+  const users = Array.isArray(auth?.users) ? auth.users : [];
+
   // 3. Deal Economics, Payment Plan, Purchase Intent & Attribution
-  const currentUserPersona = currentUser?.westernPersonaName || currentUser?.realFullName || "Senior Closer";
+  const resolveCleanRepPersona = (brandIdHint?: string, brandNameHint?: string) => {
+    const matchedBrandId =
+      brandIdHint ||
+      (brandNameHint
+        ? brands.find(b => b?.name?.toLowerCase().trim() === brandNameHint.toLowerCase().trim())?.id
+        : undefined);
+    const bp = matchedBrandId
+      ? currentUser?.brandPersonas?.find(p => p.brandId === matchedBrandId)?.pseudonymName
+      : undefined;
+    if (bp && bp !== "Pending Assignment") return bp;
+    if (currentUser?.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment") {
+      return currentUser.westernPersonaName;
+    }
+    return currentUser?.realFullName || "Senior Closer";
+  };
+  const currentUserPersona = resolveCleanRepPersona(visitor?.brandId, visitor?.brandName);
   const [paymentType, setPaymentType] = useState<"full" | "plan" | "tbd" | "na">("full");
   const [dealAmountTbd, setDealAmountTbd] = useState<boolean>(false);
   const [dealValue, setDealValue] = useState<number | string>("");
@@ -182,10 +201,6 @@ export function AddLeadModal({
       refreshTaxonomies();
     }
   }, [isOpen, refreshTaxonomies]);
-
-  const auth = useAuth();
-  const brands = Array.isArray(auth?.brands) ? auth.brands : [];
-  const users = Array.isArray(auth?.users) ? auth.users : [];
 
   const availableBrandNames = Array.from(
     new Set([
@@ -315,8 +330,14 @@ export function AddLeadModal({
       setExpectedPurchaseNote(l.expectedPurchaseNote || "");
       setPurchaseIntent(l.purchaseIntent || (expDate || l.expectedPurchaseNote ? (purchaseIntentOptionsList[1]?.label || "") : ""));
 
-      setTargetBrand(l.targetBrand || l.brandName || initialBrandName);
-      setAssignedPersona(l.assignedPersona || l.closerPersona || visitor?.assignedRepName || currentUserPersona);
+      const resolvedBrandName = l.targetBrand || l.brandName || initialBrandName;
+      setTargetBrand(resolvedBrandName);
+      const rawExistingPersona = l.assignedPersona || l.closerPersona || visitor?.assignedRepName || "";
+      setAssignedPersona(
+        rawExistingPersona && rawExistingPersona !== "Pending Assignment"
+          ? rawExistingPersona
+          : resolveCleanRepPersona(visitor?.brandId, resolvedBrandName)
+      );
       setLeadSource(l.leadSource || (l.visitorId ? "Inbound Live Chat" : "Manual Intake"));
       setRoutingDestination(l.routingDestination || "myself");
       setPipelineStage(l.pipelineStage || "Hot Assigned");
@@ -410,6 +431,7 @@ export function AddLeadModal({
       setWordCountStatus(estWord > 0 ? "known" : "tbd");
 
       setTargetBrand(initialBrandName);
+      setAssignedPersona(resolveCleanRepPersona(visitor?.brandId, initialBrandName));
       setLeadSource(
         visitor.id?.trim()
           ? (visitor.referralSource || "Inbound Live Chat")
@@ -499,8 +521,8 @@ export function AddLeadModal({
       setExpectedPurchaseNote("");
       setRoutingDestination("myself");
       setPipelineStage("Hot Assigned");
-      setAssignedPersona(currentUserPersona);
       setTargetBrand(initialBrandName);
+      setAssignedPersona(resolveCleanRepPersona(undefined, initialBrandName));
       setLeadSource("Manual Intake");
       setKeyHurdleNote("");
       setFollowupSlaDeadline(calculateDefaultSlaDeadline());
