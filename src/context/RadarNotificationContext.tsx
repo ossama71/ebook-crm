@@ -166,8 +166,14 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               knownMessageIdsRef.current.add(v.lastMessage.id);
             }
 
-            // Seed active online visitors who have not yet been entertained or claimed (skip open visible chats)
-            if (v.status !== "closed" && Boolean(v.isOnline) && !v.entertainedAt && !isChatVisibleOnScreen(v.id)) {
+            // Seed unentertained active OR recently-missed (<24h) visitors (skip open visible chats)
+            const interactionMs = Math.max(
+              v.lastInteractionAt ? new Date(v.lastInteractionAt).getTime() : 0,
+              v.createdAt ? new Date(v.createdAt).getTime() : 0,
+              new Date(v.lastActive).getTime() || 0
+            );
+            const isRecentOrOnline = Boolean(v.isOnline) || Date.now() - interactionMs < 24 * 60 * 60 * 1000;
+            if (v.status !== "closed" && isRecentOrOnline && !v.entertainedAt && !isChatVisibleOnScreen(v.id)) {
               if (isAssignedToMe(v)) {
                 initialMyChatIds.add(v.id);
               } else if (!isLeadRecordedToAnyRep(v) && !v.assignedRepId) {
@@ -220,9 +226,9 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               knownMessageIdsRef.current.add(v.lastMessage.id);
             }
 
-            // Pruning: if visitor is closed, offline, or already visible open on screen, remove from pending notification sets
+            // Pruning: if visitor is explicitly resolved/closed or already visible open on screen, remove from pending notification sets
             const isOpenVisible = isChatVisibleOnScreen(v.id);
-            if (v.status === "closed" || !isOnline || isOpenVisible) {
+            if (v.status === "closed" || isOpenVisible) {
               nextFloorIds.delete(v.id);
               nextMyChatIds.delete(v.id);
               return;
@@ -238,24 +244,35 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
               nextMyChatIds.delete(v.id);
             }
 
-            // Target 1: Unassigned Floor Visitor (available for all floor reps & owner)
-            if (!isLeadRecordedToAnyRep(v) && !v.assignedRepId && !v.entertainedAt && isOnline) {
+            // Target 1: Unassigned Floor Visitor (stays highlighted even after leaving if nobody entertained/missed it)
+            const interactionMs = Math.max(
+              v.lastInteractionAt ? new Date(v.lastInteractionAt).getTime() : 0,
+              createdMs,
+              lastActiveMs || 0
+            );
+            const isRecentMissed = !isOnline && nowTs - interactionMs < 24 * 60 * 60 * 1000;
+
+            if (!isLeadRecordedToAnyRep(v) && !v.assignedRepId && !v.entertainedAt && (isOnline || isRecentMissed)) {
               if (!nextFloorIds.has(v.id)) {
                 nextFloorIds.add(v.id);
-                shouldChime = true;
-                if (!chimeRef.visitor) chimeRef.visitor = v;
+                if (isOnline) {
+                  shouldChime = true;
+                  if (!chimeRef.visitor) chimeRef.visitor = v;
+                }
               } else if (becameOnline) {
                 shouldChime = true;
                 if (!chimeRef.visitor) chimeRef.visitor = v;
               }
             }
 
-            // Target 2: My Chats Visitor (assigned to current rep)
-            if (isAssignedToMe(v) && !v.entertainedAt && isOnline) {
+            // Target 2: My Chats Visitor (assigned to current rep — also remains highlighted if missed offline)
+            if (isAssignedToMe(v) && !v.entertainedAt && (isOnline || isRecentMissed)) {
               if (!nextMyChatIds.has(v.id)) {
                 nextMyChatIds.add(v.id);
-                shouldChime = true;
-                if (!chimeRef.visitor) chimeRef.visitor = v;
+                if (isOnline) {
+                  shouldChime = true;
+                  if (!chimeRef.visitor) chimeRef.visitor = v;
+                }
               } else if (becameOnline) {
                 shouldChime = true;
                 if (!chimeRef.visitor) chimeRef.visitor = v;
@@ -479,10 +496,6 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
       if (!payload?.visitorId) return;
       if (!payload.isOnline) {
         onlineStatusMapRef.current.set(payload.visitorId, false);
-        newUnassignedVisitorIdsRef.current.delete(payload.visitorId);
-        setNewUnassignedVisitorIds(new Set(newUnassignedVisitorIdsRef.current));
-        newMyChatVisitorIdsRef.current.delete(payload.visitorId);
-        setNewMyChatVisitorIds(new Set(newMyChatVisitorIdsRef.current));
       }
       setVisitors(prev =>
         prev.map(v =>

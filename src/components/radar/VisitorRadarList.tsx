@@ -178,14 +178,11 @@ export function VisitorRadarList({
     return true;
   });
 
-  // Sort visitors:
-  // 1. Online visitors ALWAYS come before offline visitors
-  // 2. Most recent visit (landing/revisit) or message timestamp ALWAYS sorts directly to the top.
-  //    Never depend on unread/reconnected UI flags that clear when clicked, so opening a chat keeps its exact place.
+  // Sort visitors strictly by most recent visit (landing/revisit) or message timestamp:
+  // 1. Newest visitors and newest messages always appear at the top (even if they leave offline as missed,
+  //    or after being clicked/opened).
+  // 2. Ties prefer online visitors, then latest activity fallback.
   const sortedVisitors = [...filteredVisitors].sort((a, b) => {
-    // 1. Online status: online visitors always come before offline visitors
-    if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
-
     const interactionA = a.lastInteractionAt ? new Date(a.lastInteractionAt).getTime() : 0;
     const interactionB = b.lastInteractionAt ? new Date(b.lastInteractionAt).getTime() : 0;
 
@@ -199,6 +196,7 @@ export function VisitorRadarList({
     const timeB = Math.max(interactionB, msgTimeB, createdB);
 
     if (timeB !== timeA) return timeB - timeA;
+    if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
     const activeFallbackA = new Date(a.lastActive).getTime() || 0;
     const activeFallbackB = new Date(b.lastActive).getTime() || 0;
     return activeFallbackB - activeFallbackA;
@@ -488,6 +486,13 @@ export function VisitorRadarList({
                         <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
                         <span>{unread} new</span>
                       </span>
+                    ) : !isOpenInArena && !visitor.isOnline && !visitor.entertainedAt && notifiedVisitorIds?.has(visitor.id) ? (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-amber-500 text-white font-bold text-[9px] shrink-0 shadow-2xs"
+                        title="Visitor visited and left before anyone opened or replied to the chat"
+                      >
+                        <span>Missed</span>
+                      </span>
                     ) : !isOpenInArena && notifiedVisitorIds?.has(visitor.id) ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white font-bold text-[9px] shrink-0 shadow-2xs">
                         <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
@@ -560,7 +565,13 @@ export function VisitorRadarList({
                       ""
                     )}
                   </div>
-                ) : null}
+                ) : (
+                  <div className="text-[11px] italic truncate mb-1.5 text-slate-400">
+                    {!visitor.isOnline && !visitor.entertainedAt
+                      ? "Missed visitor — left before chat started"
+                      : "Visited website — no messages yet"}
+                  </div>
+                )}
 
                 {/* Line 2: Brand + Search Term + Quick Claim */}
                 <div className="flex items-center justify-between gap-2">
