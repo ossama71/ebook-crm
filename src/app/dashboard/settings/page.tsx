@@ -61,9 +61,10 @@ import { ChatFloorSettingsTab } from "@/components/settings/ChatFloorSettingsTab
 import { EmailSettingsTab } from "@/components/settings/EmailSettingsTab";
 import { LeadIntakeTaxonomiesTab } from "@/components/settings/LeadIntakeTaxonomiesTab";
 import { DataStorageSettingsTab } from "@/components/settings/DataStorageSettingsTab";
+import { ChangePasswordTab } from "@/components/settings/ChangePasswordTab";
 import { ToggleSwitch } from "@/components/common/ToggleSwitch";
 
-type SettingsTab = "personas" | "agency" | "chat_floor" | "email" | "brands" | "taxonomies" | "pipeline" | "privacy" | "notifications" | "data";
+type SettingsTab = "personas" | "agency" | "chat_floor" | "email" | "brands" | "taxonomies" | "pipeline" | "privacy" | "notifications" | "data" | "security";
 
 interface CRMSettingsState {
   // Agency Profile
@@ -126,19 +127,27 @@ export default function SettingsPage() {
       data_storage: "data",
       chat: "chat_floor",
       followups: "pipeline",
+      password: "security",
+      change_password: "security",
     };
     const resolved = (rawParam && (aliasMap[rawParam] || rawParam)) as SettingsTab | null;
     const validTabs: SettingsTab[] = [
-      "agency", "brands", "personas", "data", "chat_floor", "email", "taxonomies", "pipeline", "privacy", "notifications",
+      "agency", "brands", "personas", "data", "chat_floor", "email", "taxonomies", "pipeline", "privacy", "notifications", "security",
     ];
     if (resolved && validTabs.includes(resolved)) {
       setActiveTab(resolved);
     }
   }, []);
 
-  // Enforce role-based tab restriction: non-owners can access personas, genres, or notifications
+  // Enforce role-based tab restriction: non-owners can access personas, genres, notifications, or security (change password)
   useEffect(() => {
-    if (!isOwner && activeTab !== "personas" && activeTab !== "taxonomies" && activeTab !== "notifications") {
+    if (
+      !isOwner &&
+      activeTab !== "personas" &&
+      activeTab !== "taxonomies" &&
+      activeTab !== "notifications" &&
+      activeTab !== "security"
+    ) {
       setActiveTab("personas");
     }
   }, [isOwner, activeTab]);
@@ -680,6 +689,21 @@ export default function SettingsPage() {
                         <span className="truncate">Data, Storage &amp; Backups</span>
                       </div>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("security")}
+                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer text-left ${
+                        activeTab === "security"
+                          ? "bg-slate-900 text-white shadow-xs font-bold"
+                          : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === "security" ? "text-indigo-400" : "text-slate-400"}`} />
+                        <span className="truncate">Change Password</span>
+                      </div>
+                    </button>
                   </div>
                 </div>
               </>
@@ -734,6 +758,21 @@ export default function SettingsPage() {
                       <span className="truncate">Alerts &amp; Audio</span>
                     </div>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("security")}
+                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer text-left ${
+                      activeTab === "security"
+                        ? "bg-slate-900 text-white shadow-xs font-bold"
+                        : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === "security" ? "text-indigo-400" : "text-slate-400"}`} />
+                      <span className="truncate">Change Password</span>
+                    </div>
+                  </button>
                 </div>
               </div>
             )}
@@ -745,6 +784,11 @@ export default function SettingsPage() {
           {/* TAB 0: My Brand Personas */}
           {activeTab === "personas" && (
             <MyBrandPersonasTab />
+          )}
+
+          {/* ACCOUNT SECURITY: Change Password (All Roles) */}
+          {activeTab === "security" && (
+            <ChangePasswordTab />
           )}
 
       {/* TAB: Chat Floor & Routing (Owner only) */}
