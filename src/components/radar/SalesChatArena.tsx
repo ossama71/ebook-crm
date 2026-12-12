@@ -585,7 +585,7 @@ export function SalesChatArena({
           emit("chat:typing", {
             visitorId: visitor.id,
             senderType: "rep",
-            senderName: currentUser?.westernPersonaName || currentUser?.realFullName || "Rep",
+            senderName: currentPersona || currentUser?.realFullName || "Rep",
             isTyping: true,
           }, `visitor_${visitor.id}`);
           if (onRepTyping) onRepTyping(visitor.id, true);
@@ -595,7 +595,7 @@ export function SalesChatArena({
           emit("chat:typing", {
             visitorId: visitor.id,
             senderType: "rep",
-            senderName: currentUser?.westernPersonaName || currentUser?.realFullName || "Rep",
+            senderName: currentPersona || currentUser?.realFullName || "Rep",
             isTyping: false,
           }, `visitor_${visitor.id}`);
           if (visitor?.id && onRepTyping) {
@@ -607,7 +607,7 @@ export function SalesChatArena({
         emit("chat:typing", {
           visitorId: visitor.id,
           senderType: "rep",
-          senderName: currentUser?.westernPersonaName || currentUser?.realFullName || "Rep",
+          senderName: currentPersona || currentUser?.realFullName || "Rep",
           isTyping: false,
         }, `visitor_${visitor.id}`);
         if (onRepTyping) onRepTyping(visitor.id, false);
@@ -906,7 +906,7 @@ export function SalesChatArena({
                   emit(
                     "chat:poke",
                     {
-                      senderName: currentPersona || currentUser?.westernPersonaName || "Publishing Specialist",
+                      senderName: currentPersona || currentUser?.realFullName || "Publishing Specialist",
                       message:
                         latestRepMessage ||
                         "Hi! Just checking in — tap here to chat with me right away.",

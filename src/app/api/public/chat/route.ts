@@ -1452,14 +1452,28 @@ export async function POST(request: NextRequest) {
               select: { id: true, floorAvailability: true, isActive: true, westernPersonaName: true, realFullName: true },
             }).catch(() => null);
 
-            if (genuineCloserUser && genuineCloserUser.isActive && genuineCloserUser.floorAvailability !== "offline") {
-              isCandidateRepOnline = true;
-              candidateRepName = genuineCloserUser.westernPersonaName || genuineCloserUser.realFullName || null;
-            } else {
-              isCandidateRepOnline = false;
-              if (genuineCloserUser) {
-                candidateRepName = genuineCloserUser.westernPersonaName || genuineCloserUser.realFullName || null;
-              }
+            if (genuineCloserUser) {
+              const bp = brand?.id
+                ? await prisma.brandPersona
+                    .findUnique({
+                      where: { userId_brandId: { userId: genuineCloserUser.id, brandId: brand.id } },
+                      select: { pseudonymName: true },
+                    })
+                    .catch(() => null)
+                : null;
+              const cleanBp =
+                bp?.pseudonymName && bp.pseudonymName !== "Pending Assignment"
+                  ? bp.pseudonymName.trim()
+                  : "";
+              const cleanDefault =
+                genuineCloserUser.westernPersonaName &&
+                genuineCloserUser.westernPersonaName !== "Pending Assignment"
+                  ? genuineCloserUser.westernPersonaName.trim()
+                  : "";
+              candidateRepName = cleanBp || cleanDefault || genuineCloserUser.realFullName || null;
+              isCandidateRepOnline = Boolean(
+                genuineCloserUser.isActive && genuineCloserUser.floorAvailability !== "offline"
+              );
             }
           }
 
@@ -1677,7 +1691,24 @@ export async function POST(request: NextRequest) {
         }).catch(() => null);
 
         if (genuineCloserUser) {
-          candidateRepName = genuineCloserUser.westernPersonaName || genuineCloserUser.realFullName || null;
+          const bp = brand?.id
+            ? await prisma.brandPersona
+                .findUnique({
+                  where: { userId_brandId: { userId: genuineCloserUser.id, brandId: brand.id } },
+                  select: { pseudonymName: true },
+                })
+                .catch(() => null)
+            : null;
+          const cleanBp =
+            bp?.pseudonymName && bp.pseudonymName !== "Pending Assignment"
+              ? bp.pseudonymName.trim()
+              : "";
+          const cleanDefault =
+            genuineCloserUser.westernPersonaName &&
+            genuineCloserUser.westernPersonaName !== "Pending Assignment"
+              ? genuineCloserUser.westernPersonaName.trim()
+              : "";
+          candidateRepName = cleanBp || cleanDefault || genuineCloserUser.realFullName || null;
           if (genuineCloserUser.isActive && genuineCloserUser.floorAvailability !== "offline") {
             isCandidateRepOnline = true;
           }

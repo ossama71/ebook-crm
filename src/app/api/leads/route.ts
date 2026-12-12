@@ -419,7 +419,7 @@ export async function POST(request: NextRequest) {
             wordCountStatus: wordCountStatus || existingLead.wordCountStatus || "known",
             expectedPurchaseDate: expectedPurchaseDate !== undefined ? parsedExpectedPurchaseDate : existingLead.expectedPurchaseDate,
             expectedPurchaseNote: expectedPurchaseNote !== undefined ? (expectedPurchaseNote?.trim() || null) : existingLead.expectedPurchaseNote,
-            ...(routingDestination === "general_pool" ? { releasedToPoolAt: new Date(), releasedByPersona: sessionUser.westernPersonaName || sessionUser.realFullName } : {}),
+            ...(routingDestination === "general_pool" ? { releasedToPoolAt: new Date(), releasedByPersona: closerPersona || sessionUser.realFullName } : {}),
           },
           include: {
             books: true,
@@ -591,7 +591,7 @@ export async function POST(request: NextRequest) {
         wordCountStatus: wordCountStatus || "known",
         expectedPurchaseDate: parsedExpectedPurchaseDate,
         expectedPurchaseNote: expectedPurchaseNote?.trim() || null,
-        ...(routingDestination === "general_pool" ? { releasedToPoolAt: new Date(), releasedByPersona: sessionUser.westernPersonaName || sessionUser.realFullName } : {}),
+        ...(routingDestination === "general_pool" ? { releasedToPoolAt: new Date(), releasedByPersona: closerPersona || sessionUser.realFullName } : {}),
         books: {
           create: booksData,
         },

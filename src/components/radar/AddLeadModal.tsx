@@ -2238,11 +2238,15 @@ export function AddLeadModal({
                   {availableUsers
                     .filter(u => u && u.id && u.id !== currentUser?.id)
                     .map(u => {
-                      const persona = u.westernPersonaName || u.realFullName || "Closer";
+                      const cleanAlias =
+                        u.westernPersonaName && u.westernPersonaName !== "Pending Assignment"
+                          ? u.westernPersonaName
+                          : "";
+                      const persona = cleanAlias || u.realFullName || "Closer";
                       const roleLabel = u.role === "owner" ? "Owner" : u.role === "sales_lead" ? "Sales Lead" : "Closer";
                       return (
                         <option key={u.id} value={persona}>
-                          {u.realFullName || "Team Member"} {u.westernPersonaName && u.westernPersonaName !== u.realFullName ? `(${u.westernPersonaName})` : ""} ({roleLabel})
+                          {u.realFullName || "Team Member"} {cleanAlias && cleanAlias !== u.realFullName ? `(${cleanAlias})` : ""} ({roleLabel})
                         </option>
                       );
                     })}
