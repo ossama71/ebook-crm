@@ -9,7 +9,8 @@ export async function GET(request: NextRequest) {
   const rawUrl = request.nextUrl.searchParams.get("url") || "/";
 
   let redirectTarget = rawUrl;
-  if (!/^https?:\/\//i.test(redirectTarget) && !redirectTarget.startsWith("/")) {
+  const isSafeRelative = redirectTarget.startsWith("/") && !redirectTarget.startsWith("//");
+  if (!/^https?:\/\//i.test(redirectTarget) && !isSafeRelative) {
     redirectTarget = "/";
   }
 

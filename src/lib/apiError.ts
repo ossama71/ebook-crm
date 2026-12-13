@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractRawErrorText, mapKnownTechnicalError, sanitizeErrorText } from "./errorMessages";
 import { TenantDatabaseError, TenantSuspendedError } from "./tenantDb";
+import { TenantNotFoundError } from "./tenantRequest";
 
 export interface ResolvedServerError {
   message: string;
@@ -16,6 +17,13 @@ export function resolveServerError(
   error: unknown,
   fallbackMessage = "An unexpected server error occurred. Please try again."
 ): ResolvedServerError {
+  if (error instanceof TenantNotFoundError) {
+    return {
+      message: error.message,
+      status: 404,
+      code: "TENANT_NOT_FOUND",
+    };
+  }
   if (error instanceof TenantSuspendedError) {
     return {
       message: error.message,

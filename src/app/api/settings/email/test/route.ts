@@ -10,6 +10,12 @@ export async function POST(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Company Owner can test SMTP configuration." },
+        { status: 403 }
+      );
+    }
 
     const body = await request.json();
     const { host, port, encryption, username, password, fromEmail, fromName, testRecipient, brandName } = body;

@@ -200,11 +200,11 @@ export async function saveUploadedObject(params: {
     };
   }
 
-  // Local / isolated disk folder fallback
+  // Private / isolated disk folder outside `public/` so unauthenticated static paths cannot bypass /api/uploads
   const subDir =
     effectiveTenant && effectiveTenant !== "omni-tenant-01"
-      ? path.join(process.cwd(), "public", "uploads", "tenants", effectiveTenant)
-      : path.join(process.cwd(), "public", "uploads");
+      ? path.join(process.cwd(), "storage", "uploads", "tenants", effectiveTenant)
+      : path.join(process.cwd(), "storage", "uploads");
   await mkdir(subDir, { recursive: true });
   await writeFile(path.join(subDir, params.fileName), params.buffer);
 
@@ -238,20 +238,26 @@ export async function readUploadedObject(params: {
     }
   }
 
-  if (effectiveTenant && effectiveTenant !== "omni-tenant-01") {
-    const tenantDiskPath = path.join(
-      process.cwd(),
-      "public",
-      "uploads",
-      "tenants",
-      effectiveTenant,
-      safeName
-    );
-    return await readFile(tenantDiskPath);
-  }
+  const candidatePaths =
+    effectiveTenant && effectiveTenant !== "omni-tenant-01"
+      ? [
+          path.join(process.cwd(), "storage", "uploads", "tenants", effectiveTenant, safeName),
+          path.join(process.cwd(), "public", "uploads", "tenants", effectiveTenant, safeName),
+        ]
+      : [
+          path.join(process.cwd(), "storage", "uploads", safeName),
+          path.join(process.cwd(), "public", "uploads", safeName),
+        ];
 
-  const sharedDiskPath = path.join(process.cwd(), "public", "uploads", safeName);
-  return await readFile(sharedDiskPath);
+  let lastErr: unknown = null;
+  for (const diskPath of candidatePaths) {
+    try {
+      return await readFile(diskPath);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("Uploaded file not found");
 }
 
 export async function deleteUploadedObject(params: {
@@ -272,19 +278,18 @@ export async function deleteUploadedObject(params: {
     }).catch(() => {});
   }
 
-  if (effectiveTenant && effectiveTenant !== "omni-tenant-01") {
-    const tenantDiskPath = path.join(
-      process.cwd(),
-      "public",
-      "uploads",
-      "tenants",
-      effectiveTenant,
-      safeName
-    );
-    await unlink(tenantDiskPath).catch(() => {});
-    return;
-  }
+  const candidatePaths =
+    effectiveTenant && effectiveTenant !== "omni-tenant-01"
+      ? [
+          path.join(process.cwd(), "storage", "uploads", "tenants", effectiveTenant, safeName),
+          path.join(process.cwd(), "public", "uploads", "tenants", effectiveTenant, safeName),
+        ]
+      : [
+          path.join(process.cwd(), "storage", "uploads", safeName),
+          path.join(process.cwd(), "public", "uploads", safeName),
+        ];
 
-  const sharedDiskPath = path.join(process.cwd(), "public", "uploads", safeName);
-  await unlink(sharedDiskPath).catch(() => {});
+  for (const diskPath of candidatePaths) {
+    await unlink(diskPath).catch(() => {});
+  }
 }

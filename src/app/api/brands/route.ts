@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { getAllowedBrandIds } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 import { withResolvedTenant, DEFAULT_TENANT_ID } from "@/lib/tenantRequest";
 
@@ -38,7 +39,12 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ success: true, count: cachedLight.data.length, brands: cachedLight.data });
       }
       if (!isLight && cachedFull && cachedFull.expiry > now) {
-        return NextResponse.json({ success: true, count: cachedFull.data.length, brands: cachedFull.data });
+        const allowed = sessionUser ? await getAllowedBrandIds(sessionUser) : [];
+        const scopedFull =
+          allowed === null
+            ? cachedFull.data
+            : cachedFull.data.filter((b: any) => allowed.includes(b.id));
+        return NextResponse.json({ success: true, count: scopedFull.length, brands: scopedFull });
       }
 
       let brands: any[] = [];
@@ -86,12 +92,18 @@ export async function GET(req: NextRequest) {
             },
             orderBy: { name: "asc" },
           });
-          brands = rawBrands.map(b => ({
+          const allFullBrands = rawBrands.map(b => ({
             ...b,
             visitorAlertSound: b.chatConfig?.visitorAlertSound || "doorbell",
             messageAlertSound: b.chatConfig?.messageAlertSound || "chime_pulse",
           }));
-          fullBrandsCache.set(tenantId, { data: brands, expiry: now + 10000 });
+          fullBrandsCache.set(tenantId, { data: allFullBrands, expiry: now + 10000 });
+
+          const allowed = sessionUser ? await getAllowedBrandIds(sessionUser) : [];
+          brands =
+            allowed === null
+              ? allFullBrands
+              : allFullBrands.filter((b: any) => allowed.includes(b.id));
         }
       } catch {
         brands = [];

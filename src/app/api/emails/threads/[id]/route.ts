@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessEmailThread } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(
@@ -27,6 +28,10 @@ export async function GET(
       return NextResponse.json({ success: false, error: "Thread not found" }, { status: 404 });
     }
 
+    if (!(await canAccessEmailThread(sessionUser, thread))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Access denied" }, { status: 403 });
+    }
+
     return NextResponse.json({ success: true, thread });
   } catch (error) {
     return apiErrorResponse(error, "API emails/threads/[id]/route.ts", "Failed to load thread");
@@ -44,6 +49,17 @@ export async function PATCH(
     }
 
     const { id } = await params;
+    const existing = await prisma.emailThread.findUnique({
+      where: { id },
+      select: { id: true, brandId: true, brandName: true, leadId: true },
+    });
+    if (!existing) {
+      return NextResponse.json({ success: false, error: "Thread not found" }, { status: 404 });
+    }
+    if (!(await canAccessEmailThread(sessionUser, existing))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Access denied" }, { status: 403 });
+    }
+
     const body = await request.json();
 
     const updated = await prisma.emailThread.update({
@@ -76,6 +92,9 @@ export async function DELETE(
 
     if (!thread) {
       return NextResponse.json({ success: false, error: "Thread not found" }, { status: 404 });
+    }
+    if (!(await canAccessEmailThread(sessionUser, thread))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Access denied" }, { status: 403 });
     }
 
     if (thread.folder !== "trash") {

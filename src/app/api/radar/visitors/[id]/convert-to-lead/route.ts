@@ -22,6 +22,9 @@ export async function POST(
     if (!visitor) {
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
     }
+    if (sessionUser.role === "marketer" && !sessionUser.canChat) {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
     if (!(await canAccessVisitor(sessionUser, visitor))) {
       return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
     }

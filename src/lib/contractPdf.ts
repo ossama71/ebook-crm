@@ -2,21 +2,31 @@ import path from "path";
 import { PDFDocument, StandardFonts, rgb, PDFFont } from "pdf-lib";
 import type { ContractPlaceholderField } from "@/types/contracts";
 import { readUploadedObject, saveUploadedObject } from "./objectStorage";
+import { getCurrentTenantId } from "./tenantContext";
 
 export function resolveUploadedPdfDiskPath(fileUrl: string): string {
   const safeName = path.basename(fileUrl.split("?")[0]);
-  return path.join(process.cwd(), "public", "uploads", safeName);
+  return path.join(process.cwd(), "storage", "uploads", safeName);
 }
 
-function extractTenantFromUrl(fileUrl: string): string | null {
+function resolveValidatedTenantIdForFileUrl(fileUrl: string): string | undefined {
+  const activeTenantId = getCurrentTenantId();
   try {
     const qIdx = fileUrl.indexOf("?");
-    if (qIdx < 0) return null;
-    const params = new URLSearchParams(fileUrl.slice(qIdx + 1));
-    return params.get("tenant");
-  } catch {
-    return null;
+    if (qIdx >= 0) {
+      const params = new URLSearchParams(fileUrl.slice(qIdx + 1));
+      const urlTenant = params.get("tenant")?.trim();
+      if (urlTenant && activeTenantId && urlTenant !== activeTenantId) {
+        throw new Error("Forbidden: Cross-tenant file access denied.");
+      }
+      return activeTenantId || urlTenant || undefined;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Forbidden:")) {
+      throw err;
+    }
   }
+  return activeTenantId;
 }
 
 function parseHexColor(hex?: string): { r: number; g: number; b: number } {
@@ -65,7 +75,7 @@ export async function inspectUploadedPdf(fileUrl: string): Promise<{
 }> {
   const safeName = path.basename(fileUrl.split("?")[0]);
   const bytes = await readUploadedObject({
-    tenantId: extractTenantFromUrl(fileUrl),
+    tenantId: resolveValidatedTenantIdForFileUrl(fileUrl),
     fileName: safeName,
   });
   const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
@@ -99,7 +109,7 @@ export async function generateFilledContractPdf(params: {
 }> {
   const safeTplName = path.basename(params.templateFileUrl.split("?")[0]);
   const sourceBytes = await readUploadedObject({
-    tenantId: extractTenantFromUrl(params.templateFileUrl),
+    tenantId: resolveValidatedTenantIdForFileUrl(params.templateFileUrl),
     fileName: safeTplName,
   });
   const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });

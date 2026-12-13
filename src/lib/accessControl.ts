@@ -18,16 +18,19 @@ export function safeParseStringArray(raw?: string | string[] | null): string[] {
     : [];
 }
 
-/**
- * Returns `null` when unrestricted (`owner`), or an array of permitted Brand IDs.
- */
-export async function getAllowedBrandIds(sessionUser: {
+export interface AccessSessionUser {
   id: string;
   role: string;
+  canChat?: boolean;
   assignedBrandId?: string | null;
   assignedBrandIds?: string | string[] | null;
   leadAssignedBrandIds?: string | string[] | null;
-}): Promise<string[] | null> {
+}
+
+/**
+ * Returns `null` when unrestricted (`owner`), or an array of permitted Brand IDs.
+ */
+export async function getAllowedBrandIds(sessionUser: AccessSessionUser): Promise<string[] | null> {
   if (sessionUser.role === "owner") return null;
 
   const ids = new Set<string>();
@@ -57,13 +60,7 @@ export async function getAllowedBrandIds(sessionUser: {
 }
 
 export async function canAccessBrand(
-  sessionUser: {
-    id: string;
-    role: string;
-    assignedBrandId?: string | null;
-    assignedBrandIds?: string | string[] | null;
-    leadAssignedBrandIds?: string | string[] | null;
-  },
+  sessionUser: AccessSessionUser,
   brandId: string | null | undefined,
   allowUnbranded = false
 ): Promise<boolean> {
@@ -75,37 +72,129 @@ export async function canAccessBrand(
 }
 
 export async function canAccessVisitor(
-  sessionUser: {
-    id: string;
-    role: string;
-    assignedBrandId?: string | null;
-    assignedBrandIds?: string | string[] | null;
-    leadAssignedBrandIds?: string | string[] | null;
-  },
-  visitor: { brandId?: string | null; assignedRepId?: string | null }
+  sessionUser: AccessSessionUser,
+  visitor: {
+    brandId?: string | null;
+    assignedRepId?: string | null;
+    joinedRepsJson?: string | null;
+  }
 ): Promise<boolean> {
   if (sessionUser.role === "owner") return true;
+  if (sessionUser.role === "marketer" && sessionUser.canChat === false) return false;
   if (!visitor.brandId) return false;
   const allowed = await getAllowedBrandIds(sessionUser);
   if (allowed !== null && !allowed.includes(visitor.brandId)) return false;
   if (sessionUser.role === "sales_lead") return true;
-  return !visitor.assignedRepId || visitor.assignedRepId === sessionUser.id;
+  if (!visitor.assignedRepId || visitor.assignedRepId === sessionUser.id) return true;
+
+  const joined = safeJsonParse<any[]>(visitor.joinedRepsJson, []);
+  if (joined.some((r) => r?.userId === sessionUser.id)) return true;
+
+  // Floor coverage: allow reading/assisting if the assigned rep is offline or inactive
+  const assignedOwner = await prisma.user
+    .findUnique({
+      where: { id: visitor.assignedRepId },
+      select: { isActive: true, floorAvailability: true },
+    })
+    .catch(() => null);
+
+  return Boolean(
+    !assignedOwner ||
+      !assignedOwner.isActive ||
+      assignedOwner.floorAvailability === "offline"
+  );
 }
 
 export async function canAccessLead(
-  sessionUser: {
-    id: string;
-    role: string;
-    assignedBrandId?: string | null;
-    assignedBrandIds?: string | string[] | null;
-    leadAssignedBrandIds?: string | string[] | null;
-  },
+  sessionUser: AccessSessionUser,
   lead: { brandId?: string | null; closerId?: string | null; pipelineStage?: string | null }
 ): Promise<boolean> {
   if (sessionUser.role === "owner") return true;
   const allowed = await getAllowedBrandIds(sessionUser);
-  const brandOk = !lead.brandId || allowed === null || allowed.includes(lead.brandId);
-  if (!brandOk) return false;
+
+  if (lead.brandId) {
+    if (allowed !== null && !allowed.includes(lead.brandId)) return false;
+  } else if (
+    sessionUser.role !== "sales_lead" &&
+    lead.closerId !== sessionUser.id &&
+    !(!lead.closerId && lead.pipelineStage === "Cold Lead Pool")
+  ) {
+    return false;
+  }
+
   if (sessionUser.role === "sales_lead") return true;
-  return lead.closerId === sessionUser.id || (!lead.closerId && lead.pipelineStage === "Cold Lead Pool");
+
+  if (sessionUser.role === "marketer") {
+    return (
+      lead.closerId === sessionUser.id ||
+      (!lead.closerId &&
+        (lead.pipelineStage === "Cold Lead Pool" || lead.pipelineStage === "Campaigns"))
+    );
+  }
+
+  return (
+    lead.closerId === sessionUser.id ||
+    (!lead.closerId && lead.pipelineStage === "Cold Lead Pool")
+  );
+}
+
+export async function canAccessEmailThread(
+  sessionUser: AccessSessionUser,
+  thread: {
+    brandId?: string | null;
+    brandName?: string | null;
+    leadId?: string | null;
+  }
+): Promise<boolean> {
+  if (sessionUser.role === "owner") return true;
+  if (sessionUser.role === "marketer") return false;
+
+  const allowed = await getAllowedBrandIds(sessionUser);
+  if (allowed !== null) {
+    let brandOk = false;
+    if (thread.brandId) {
+      brandOk = allowed.includes(thread.brandId);
+    } else if (thread.brandName && allowed.length > 0) {
+      const matchedBrands = await prisma.brand
+        .findMany({
+          where: { id: { in: allowed } },
+          select: { name: true },
+        })
+        .catch(() => []);
+      brandOk = matchedBrands.some(
+        (b) => b.name.toLowerCase().trim() === thread.brandName!.toLowerCase().trim()
+      );
+    } else if (sessionUser.role === "sales_lead" && !thread.brandId && !thread.brandName) {
+      brandOk = true;
+    }
+
+    if (!brandOk && thread.leadId) {
+      const linkedLead = await prisma.lead
+        .findUnique({
+          where: { id: thread.leadId },
+          select: { brandId: true, closerId: true, pipelineStage: true },
+        })
+        .catch(() => null);
+      if (linkedLead && (await canAccessLead(sessionUser, linkedLead))) {
+        brandOk = true;
+      }
+    }
+    if (!brandOk) return false;
+  }
+
+  if (sessionUser.role === "sales_lead") return true;
+
+  if (thread.leadId) {
+    const linkedLead = await prisma.lead
+      .findUnique({
+        where: { id: thread.leadId },
+        select: { brandId: true, closerId: true, pipelineStage: true },
+      })
+      .catch(() => null);
+    if (linkedLead) {
+      return canAccessLead(sessionUser, linkedLead);
+    }
+  }
+
+  return true;
 }

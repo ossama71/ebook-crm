@@ -29,6 +29,12 @@ export async function GET(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Company Owner can view email infrastructure settings." },
+        { status: 403 }
+      );
+    }
 
     let settings = await prisma.emailSettings.findUnique({
       where: { id: "global-email-settings" },
@@ -106,7 +112,6 @@ export async function PUT(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
-
     if (sessionUser.role !== "owner") {
       return NextResponse.json(
         { success: false, error: "Only agency owners can modify email infrastructure settings." },

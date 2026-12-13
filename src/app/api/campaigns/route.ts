@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand, getAllowedBrandIds } from "@/lib/accessControl";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -20,7 +21,32 @@ export async function GET() {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 
+    const allowedBrands = await getAllowedBrandIds(sessionUser);
+    const campaignWhere: any =
+      allowedBrands === null
+        ? {}
+        : {
+            OR: [
+              { brandId: { in: allowedBrands } },
+              { brandId: null },
+              { createdById: sessionUser.id },
+            ],
+          };
+
+    let allowedExecLeadIds: Set<string> | null = null;
+    if (allowedBrands !== null) {
+      const accessibleLeads = await prisma.lead.findMany({
+        where:
+          sessionUser.role === "sales_lead" || sessionUser.role === "marketer"
+            ? { OR: [{ brandId: { in: allowedBrands } }, { brandId: null }] }
+            : { closerId: sessionUser.id },
+        select: { id: true },
+      });
+      allowedExecLeadIds = new Set(accessibleLeads.map((l) => l.id));
+    }
+
     const campaigns = await prisma.outreachCampaign.findMany({
+      where: campaignWhere,
       orderBy: { createdAt: "desc" },
       include: {
         category: true,
@@ -50,7 +76,9 @@ export async function GET() {
         createdByName: c.createdByName,
         lastRunAt: c.lastRunAt ? c.lastRunAt.toISOString() : null,
         createdAt: c.createdAt.toISOString(),
-        executions: c.executions.map(e => ({
+        executions: c.executions
+          .filter((e) => !allowedExecLeadIds || allowedExecLeadIds.has(e.leadId))
+          .map(e => ({
           ...e,
           openedAt: e.openedAt ? e.openedAt.toISOString() : null,
           clickedAt: e.clickedAt ? e.clickedAt.toISOString() : null,
@@ -86,15 +114,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Channel must be call, text, or email" }, { status: 400 });
     }
 
+    const normalizedBrandId = brandId && brandId !== "all" ? String(brandId) : null;
+    if (!(await canAccessBrand(sessionUser, normalizedBrandId, true))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
+
     const resolvedCatId = categoryId && categoryId !== "unassigned" ? categoryId : null;
-    const actorLabel = await resolveSessionActorLabel(sessionUser, brandId || null);
+    const actorLabel = await resolveSessionActorLabel(sessionUser, normalizedBrandId);
 
     const created = await prisma.outreachCampaign.create({
       data: {
         name: name.trim(),
         channel,
         categoryId: resolvedCatId,
-        brandId: brandId && brandId !== "all" ? brandId : null,
+        brandId: normalizedBrandId,
         status: "draft",
         configJson: JSON.stringify(config || {}),
         createdById: sessionUser.id,

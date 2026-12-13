@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canAccessBrand, canAccessLead } from "@/lib/accessControl";
+import { canAccessBrand, canAccessLead, canAccessVisitor, getAllowedBrandIds } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -23,35 +23,44 @@ export async function GET(request: NextRequest) {
     await syncAllPendingEmailInteractions();
     await syncAllPendingChatSummaryInteractions();
 
-    let allowedBrandIds: string[] | undefined = undefined;
-    if (sessionUser.role !== "owner") {
-      const user = await prisma.user.findUnique({
-        where: { id: sessionUser.id },
-        select: { assignedBrandIds: true },
-      });
-      if (user?.assignedBrandIds) {
-        try {
-          allowedBrandIds = JSON.parse(user.assignedBrandIds);
-        } catch {
-          allowedBrandIds = [];
-        }
-      } else {
-        allowedBrandIds = [];
-      }
-    }
+    const allowedBrandIds = await getAllowedBrandIds(sessionUser);
 
     const whereClause: any = {};
-    if (allowedBrandIds !== undefined) {
-      whereClause.OR = [
-        { brandId: { in: allowedBrandIds } },
-        { closerId: sessionUser.id },
-        {
-          AND: [
-            { pipelineStage: "Cold Lead Pool" },
-            { OR: [{ brandId: { in: allowedBrandIds } }, { brandId: null }] },
-          ],
-        },
-      ];
+    if (allowedBrandIds !== null) {
+      if (sessionUser.role === "sales_lead") {
+        whereClause.OR = [
+          { brandId: { in: allowedBrandIds } },
+          { closerId: sessionUser.id },
+          {
+            AND: [
+              { pipelineStage: "Cold Lead Pool" },
+              { OR: [{ brandId: { in: allowedBrandIds } }, { brandId: null }] },
+            ],
+          },
+        ];
+      } else if (sessionUser.role === "marketer") {
+        whereClause.OR = [
+          { closerId: sessionUser.id },
+          {
+            AND: [
+              { closerId: null },
+              { pipelineStage: { in: ["Cold Lead Pool", "Campaigns"] } },
+              { OR: [{ brandId: { in: allowedBrandIds } }, { brandId: null }] },
+            ],
+          },
+        ];
+      } else {
+        whereClause.OR = [
+          { closerId: sessionUser.id },
+          {
+            AND: [
+              { closerId: null },
+              { pipelineStage: "Cold Lead Pool" },
+              { OR: [{ brandId: { in: allowedBrandIds } }, { brandId: null }] },
+            ],
+          },
+        ];
+      }
     }
 
     const leads = await prisma.lead.findMany({
@@ -516,6 +525,13 @@ export async function POST(request: NextRequest) {
           })
           .catch(() => null)
       : null;
+
+    if (normalizedVisitorId && originVisitor && !(await canAccessVisitor(sessionUser, originVisitor))) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You do not have access to this visitor chat." },
+        { status: 403 }
+      );
+    }
 
     const visitMetaSnapshot = originVisitor
       ? JSON.stringify({

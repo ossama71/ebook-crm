@@ -1282,6 +1282,82 @@ export async function POST(request: NextRequest) {
       }, { headers: corsHeaders });
     }
 
+    // 6b. OFFLINE INQUIRY SUBMISSION (When operating hours are closed)
+    if (action === "offline_inquiry") {
+      const cleanName = typeof authorName === "string" && authorName.trim() ? authorName.trim() : "Visitor";
+      const cleanEmail = typeof email === "string" ? email.trim() : "";
+      const cleanMsg = typeof message === "string" ? message.trim() : "";
+
+      if (!cleanMsg) {
+        return NextResponse.json(
+          { success: false, error: "Please enter a message before submitting your inquiry." },
+          { status: 400, headers: corsHeaders }
+        );
+      }
+
+      const offBrand = brandId ? await getBrandSafely(brandId) : await getBrandSafely(null);
+      const offBrandId = offBrand?.id || null;
+      const offBrandName = offBrand?.name || "Publishing Desk";
+      const refNum = generateBrandReferenceNumber(
+        offBrandName,
+        settings.referenceNumberPrefix,
+        settings.referenceNumberDigits
+      );
+
+      const createdOffVisitor = await prisma.liveVisitor.create({
+        data: {
+          brandId: offBrandId,
+          brandName: offBrandName,
+          authorName: cleanName,
+          email: cleanEmail || null,
+          referenceNumber: refNum,
+          currentUrl: currentUrl || "/chat",
+          intentLevel: "High",
+          referralSource: "Offline Inquiry Form",
+          status: "chat_initiated",
+          isOnline: false,
+          lastActive: new Date(),
+        },
+      });
+
+      const createdOffMsg = await prisma.chatMessage.create({
+        data: {
+          visitorId: createdOffVisitor.id,
+          senderType: "author",
+          senderName: cleanName,
+          content: cleanMsg,
+        },
+      });
+
+      try {
+        wsHub.broadcastToRoom("reps_floor", "visitor:arrived", {
+          visitorId: createdOffVisitor.id,
+          brandId: offBrandId,
+          brandName: offBrandName,
+          authorName: cleanName,
+          status: "chat_initiated",
+        });
+        wsHub.broadcastToRoom("reps_floor", "chat:message", {
+          visitorId: createdOffVisitor.id,
+          brandId: offBrandId,
+          message: {
+            id: createdOffMsg.id,
+            chatId: createdOffVisitor.id,
+            senderType: "author",
+            senderName: cleanName,
+            content: cleanMsg,
+          },
+        });
+      } catch {}
+
+      return NextResponse.json({
+        success: true,
+        isOffline: true,
+        visitorId: createdOffVisitor.id,
+        referenceNumber: refNum,
+      }, { headers: corsHeaders });
+    }
+
     // 7. STANDARD INBOUND CHAT OR LANDING (Strictly isolated per Brand)
     const clientVisitorToken =
       typeof body.clientVisitorToken === "string" ? body.clientVisitorToken.trim() : "";

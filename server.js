@@ -633,7 +633,12 @@ app.prepare().then(() => {
           const rawTenant = String(query.tenant || query.t || "").trim();
           let resolvedTenantId = rawTenant || DEFAULT_TENANT_ID;
           if (rawTenant && typeof globalThis.__omniResolveTenantId === "function") {
-            resolvedTenantId = await globalThis.__omniResolveTenantId(rawTenant).catch(() => resolvedTenantId);
+            resolvedTenantId = await globalThis.__omniResolveTenantId(rawTenant).catch(() => "");
+            if (!resolvedTenantId) {
+              socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+              socket.destroy();
+              return;
+            }
           }
           authMeta = {
             role: "visitor",

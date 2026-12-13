@@ -156,7 +156,7 @@ export async function getSessionUser() {
       },
     });
 
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || user.approvalStatus !== "approved") {
       sessionUserCache.delete(cacheKey);
       return null;
     }

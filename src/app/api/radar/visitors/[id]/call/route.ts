@@ -43,10 +43,11 @@ export async function POST(
       return NextResponse.json({ success: false, error: "callId is required" }, { status: 400 });
     }
 
-    if (loggedCallIds.has(callId)) {
+    const scopedCallKey = `${sessionUser.tenantId || "omni-tenant-01"}:${callId}`;
+    if (loggedCallIds.has(scopedCallKey)) {
       return NextResponse.json({ success: true, deduplicated: true });
     }
-    loggedCallIds.add(callId);
+    loggedCallIds.add(scopedCallKey);
     if (loggedCallIds.size > 2000) {
       const oldest = loggedCallIds.values().next().value;
       if (oldest) loggedCallIds.delete(oldest);

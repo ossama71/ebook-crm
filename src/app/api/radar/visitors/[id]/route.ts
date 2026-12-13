@@ -1,18 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canAccessVisitor, safeJsonParse } from "@/lib/accessControl";
+import { canAccessBrand, canAccessVisitor, safeJsonParse } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { summarizeAndSaveVisitorChat } from "@/lib/chatSummarizer";
 import { createOrUpdateNotification, notifyLeadEntertained } from "@/lib/notifications";
 import { apiErrorResponse } from "@/lib/apiError";
 
 async function hasVisitorBrandAccess(
-  sessionUser: { id: string; role: string; assignedBrandId?: string | null; assignedBrandIds?: string | null; leadAssignedBrandIds?: string | null },
-  visitorBrandId: string | null | undefined,
-  assignedRepId?: string | null
+  sessionUser: {
+    id: string;
+    role: string;
+    canChat?: boolean;
+    assignedBrandId?: string | null;
+    assignedBrandIds?: string | null;
+    leadAssignedBrandIds?: string | null;
+  },
+  visitor: { brandId: string | null | undefined; assignedRepId?: string | null; joinedRepsJson?: string | null }
 ): Promise<boolean> {
-  return canAccessVisitor(sessionUser, { brandId: visitorBrandId, assignedRepId });
+  return canAccessVisitor(sessionUser, visitor);
 }
 
 export async function GET(
@@ -43,8 +49,8 @@ export async function GET(
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
     }
 
-    if (!(await hasVisitorBrandAccess(sessionUser, visitor.brandId))) {
-      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    if (!(await hasVisitorBrandAccess(sessionUser, visitor))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Access denied" }, { status: 403 });
     }
 
     const matchingLead = await prisma.lead.findFirst({
@@ -220,7 +226,7 @@ export async function GET(
     };
 
     if (sessionUser.role === "sales_rep") {
-      const isClaimedAny = Boolean((formattedVisitor.leadId || formattedVisitor.leadRecord) && formattedVisitor.assignedRepId);
+      const isClaimedAny = Boolean(formattedVisitor.assignedRepId);
       const isMine = formattedVisitor.assignedRepId === sessionUser.id;
       const isJoined =
         Array.isArray(formattedVisitor.joinedReps) &&
@@ -263,8 +269,8 @@ export async function PATCH(
       return NextResponse.json({ success: false, error: "Visitor not found" }, { status: 404 });
     }
 
-    if (!(await hasVisitorBrandAccess(sessionUser, visitor.brandId))) {
-      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    if (!(await hasVisitorBrandAccess(sessionUser, visitor))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Access denied" }, { status: 403 });
     }
 
     const body = await request.json();
@@ -590,20 +596,32 @@ export async function PATCH(
         },
       });
 
-      // Synchronize lead ownership release back to floor pool
+      // Synchronize lead ownership release back to floor pool ONLY if caller owns the lead or is a supervisor
       try {
+        const canReleaseLeadOwnership = (targetLead: { closerId?: string | null }) =>
+          sessionUser.role === "owner" ||
+          sessionUser.role === "sales_lead" ||
+          !targetLead.closerId ||
+          targetLead.closerId === sessionUser.id;
+
         if (visitor.leadId) {
-          await prisma.lead.update({
+          const linkedLead = await prisma.lead.findUnique({
             where: { id: visitor.leadId },
-            data: {
-              closerId: null,
-              closerPersona: "Unassigned",
-              routingDestination: "pool",
-              pipelineStage: "Cold Lead Pool",
-              releasedToPoolAt: new Date(),
-              releaseReason: "Released back to floor from live chat",
-            },
+            select: { id: true, closerId: true },
           });
+          if (linkedLead && canReleaseLeadOwnership(linkedLead)) {
+            await prisma.lead.update({
+              where: { id: linkedLead.id },
+              data: {
+                closerId: null,
+                closerPersona: "Unassigned",
+                routingDestination: "pool",
+                pipelineStage: "Cold Lead Pool",
+                releasedToPoolAt: new Date(),
+                releaseReason: "Released back to floor from live chat",
+              },
+            });
+          }
         } else if (visitor.email || visitor.phone) {
           const matchingLead = await prisma.lead.findFirst({
             where: {
@@ -614,7 +632,7 @@ export async function PATCH(
               ],
             },
           });
-          if (matchingLead) {
+          if (matchingLead && canReleaseLeadOwnership(matchingLead)) {
             await prisma.lead.update({
               where: { id: matchingLead.id },
               data: {
@@ -871,6 +889,21 @@ export async function PATCH(
 
     // Action 2: Transfer Chat to Another Team Member
     if (action === "transfer") {
+      if (
+        visitor.assignedRepId &&
+        visitor.assignedRepId !== sessionUser.id &&
+        sessionUser.role !== "owner" &&
+        sessionUser.role !== "sales_lead"
+      ) {
+        const joinedList = safeJsonParse<any[]>(visitor.joinedRepsJson, []);
+        if (!joinedList.some((r) => r?.userId === sessionUser.id)) {
+          return NextResponse.json(
+            { success: false, error: "Only the assigned closer or a supervisor can transfer this chat." },
+            { status: 403 }
+          );
+        }
+      }
+
       const targetUserId = body.targetUserId;
       const transferNote = body.note || "";
 
@@ -886,10 +919,20 @@ export async function PATCH(
         include: { brandPersonas: true },
       });
 
-      if (!targetUser) {
+      if (!targetUser || !targetUser.isActive || targetUser.approvalStatus !== "approved") {
         return NextResponse.json(
-          { success: false, error: "Destination staff member not found" },
+          { success: false, error: "Destination staff member is not active or approved" },
           { status: 404 }
+        );
+      }
+
+      if (
+        (targetUser.role === "marketer" && !targetUser.canChat) ||
+        !(await canAccessBrand(targetUser, visitor.brandId))
+      ) {
+        return NextResponse.json(
+          { success: false, error: "Destination staff member does not have chat access to this brand." },
+          { status: 400 }
         );
       }
 

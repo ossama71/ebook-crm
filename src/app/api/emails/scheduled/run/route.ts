@@ -3,6 +3,7 @@ import path from "path";
 import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/email";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessEmailThread } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { apiErrorResponse } from "@/lib/apiError";
 import { readUploadedObject } from "@/lib/objectStorage";
@@ -186,6 +187,24 @@ export async function POST(request: NextRequest) {
     const { threadId, action } = body;
 
     return await withResolvedTenant(sessionUser.tenantId || "omni-tenant-01", async () => {
+      if (threadId) {
+        const targetThread = await prisma.emailThread.findUnique({
+          where: { id: String(threadId) },
+          select: { id: true, brandId: true, brandName: true, leadId: true },
+        });
+        if (!targetThread) {
+          return NextResponse.json({ success: false, error: "Thread not found" }, { status: 404 });
+        }
+        if (!(await canAccessEmailThread(sessionUser, targetThread))) {
+          return NextResponse.json({ success: false, error: "Forbidden: Thread access denied" }, { status: 403 });
+        }
+      } else if (sessionUser.role !== "owner" && sessionUser.role !== "sales_lead") {
+        return NextResponse.json(
+          { success: false, error: "Only supervisors can manually flush the entire email queue." },
+          { status: 403 }
+        );
+      }
+
       if (action === "cancel" && threadId) {
         await prisma.emailMessage.updateMany({
           where: { threadId, status: "queued" },

@@ -15,6 +15,12 @@ export async function GET() {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "Only the Company Owner can view AI engine settings." },
+        { status: 403 }
+      );
+    }
 
     const s = await getOrCreateAiSettings();
     const configuredProviders = getConfiguredPlatformProviders();

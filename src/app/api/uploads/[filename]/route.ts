@@ -50,7 +50,15 @@ export async function GET(
           where: { id: visitorId },
           select: { id: true },
         });
-        return visitor ? tId : null;
+        if (!visitor) return null;
+        const attachedMsg = await prisma.chatMessage.findFirst({
+          where: {
+            visitorId,
+            fileAttachmentJson: { contains: safeName },
+          },
+          select: { id: true },
+        });
+        return attachedMsg ? tId : null;
       }).catch(() => null);
       if (!resolved) {
         return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });

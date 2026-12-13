@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
       }
     } else {
       const sessionUser = await getSessionUser();
-      if (!sessionUser) {
+      if (!sessionUser || sessionUser.role !== "owner") {
         return NextResponse.json(
           { success: false, error: "Inbound webhook secret is not configured." },
           { status: 403 }

@@ -93,11 +93,15 @@ export async function PATCH(
       bookStages,
     } = body;
 
+    const isChangingCloser =
+      closerId !== undefined && closerId !== existingLead.closerId;
+    const isReassigningToSomeoneElse =
+      isChangingCloser && closerId !== null && closerId !== sessionUser.id;
+    const isReleasingClaim =
+      isChangingCloser && closerId === null && pipelineStage !== "Cold Lead Pool";
+
     if (
-      closerId !== undefined &&
-      closerId !== existingLead.closerId &&
-      closerId !== sessionUser.id &&
-      pipelineStage !== "Cold Lead Pool" &&
+      (isReassigningToSomeoneElse || isReleasingClaim) &&
       sessionUser.role !== "owner" &&
       sessionUser.role !== "sales_lead" &&
       !sessionUser.canReassignLeads
@@ -106,6 +110,19 @@ export async function PATCH(
         { success: false, error: "Forbidden: You do not have permission to reassign leads." },
         { status: 403 }
       );
+    }
+
+    if (isReassigningToSomeoneElse && closerId) {
+      const targetUser = await prisma.user.findUnique({
+        where: { id: String(closerId) },
+        select: { id: true, isActive: true, approvalStatus: true },
+      });
+      if (!targetUser || !targetUser.isActive || targetUser.approvalStatus !== "approved") {
+        return NextResponse.json(
+          { success: false, error: "Destination closer is not an active approved team member." },
+          { status: 400 }
+        );
+      }
     }
 
     // 1. Prepare Lead data update

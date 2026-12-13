@@ -1,10 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { getAllowedBrandIds } from "@/lib/accessControl";
 import { syncSystemNotifications } from "@/lib/notifications";
 import { apiErrorResponse } from "@/lib/apiError";
 
-function buildVisibilityWhere(sessionUser: { id: string; role: string }) {
+async function buildVisibilityWhere(sessionUser: {
+  id: string;
+  role: string;
+  assignedBrandId?: string | null;
+  assignedBrandIds?: string | null;
+  leadAssignedBrandIds?: string | null;
+}) {
   const role = sessionUser.role;
   const scopeConditions: any[] = [{ recipientId: sessionUser.id }];
 
@@ -12,7 +19,22 @@ function buildVisibilityWhere(sessionUser: { id: string; role: string }) {
     scopeConditions.push({ roleScope: "owner" });
     scopeConditions.push({ roleScope: "supervisor" });
   } else if (role === "sales_lead") {
-    scopeConditions.push({ roleScope: "supervisor" });
+    const allowedBrandIds = await getAllowedBrandIds(sessionUser);
+    if (allowedBrandIds && allowedBrandIds.length > 0) {
+      const allowedBrands = await prisma.brand
+        .findMany({
+          where: { id: { in: allowedBrandIds } },
+          select: { name: true },
+        })
+        .catch(() => []);
+      const allowedNames = allowedBrands.map((b) => b.name).filter(Boolean);
+      if (allowedNames.length > 0) {
+        scopeConditions.push({
+          roleScope: "supervisor",
+          brandName: { in: allowedNames },
+        });
+      }
+    }
   }
 
   return {
@@ -31,7 +53,7 @@ export async function GET(request: NextRequest) {
     const forceSync = request.nextUrl.searchParams.get("sync") === "1";
     await syncSystemNotifications(forceSync);
 
-    const visibilityWhere = buildVisibilityWhere(sessionUser);
+    const visibilityWhere = await buildVisibilityWhere(sessionUser);
 
     const notifications = await prisma.appNotification.findMany({
       where: visibilityWhere,
@@ -44,18 +66,23 @@ export async function GET(request: NextRequest) {
       (n) => !n.isRead && (n.severity === "urgent" || n.category === "followup_checkin")
     ).length;
 
-    // Live count of Active Follow-ups due today for this user (or full floor for Owner/Sales Lead)
+    // Live count of Active Follow-ups due today for this user (or brand-scoped floor for Sales Lead)
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
     const endOfToday = new Date();
     endOfToday.setHours(23, 59, 59, 999);
-    const isLeaderOrOwner =
-      sessionUser.role === "owner" || sessionUser.role === "sales_lead";
+    const allowedBrands = await getAllowedBrandIds(sessionUser);
+    const followupLeadScope =
+      sessionUser.role === "owner"
+        ? {}
+        : sessionUser.role === "sales_lead"
+        ? { brandId: { in: allowedBrands || [] } }
+        : { closerId: sessionUser.id };
 
     const todayFollowupLeads = await prisma.lead
       .findMany({
         where: {
-          ...(isLeaderOrOwner ? {} : { closerId: sessionUser.id }),
+          ...followupLeadScope,
           pipelineStage: {
             notIn: [
               "Closed-Won",

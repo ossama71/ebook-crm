@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canAccessBrand } from "@/lib/accessControl";
+import { canAccessBrand, getAllowedBrandIds } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -45,6 +45,9 @@ export async function GET(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role === "marketer" && !sessionUser.canChat) {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
     const tenantId = sessionUser.tenantId || "omni-tenant-01";
 
     const { searchParams } = new URL(request.url);
@@ -55,25 +58,10 @@ export async function GET(request: NextRequest) {
     // Check global chat settings (cached for 10s per tenant to minimize database pressure)
     const chatSettings = await getCachedChatSettings(tenantId);
 
-    // Brand scoping: Owner sees all brands; Team Lead & Sales Rep are always restricted to their assigned brands
-    let allowedBrandIds: string[] | undefined = undefined;
-    if (sessionUser.role !== "owner") {
-      const user = await prisma.user.findUnique({
-        where: { id: sessionUser.id },
-        select: { assignedBrandIds: true, assignedBrandId: true },
-      });
-      const parsedIds: string[] = [];
-      if (user?.assignedBrandIds) {
-        try {
-          const list = JSON.parse(user.assignedBrandIds);
-          if (Array.isArray(list)) parsedIds.push(...list);
-        } catch {}
-      }
-      if (user?.assignedBrandId && !parsedIds.includes(user.assignedBrandId)) {
-        parsedIds.push(user.assignedBrandId);
-      }
-      allowedBrandIds = parsedIds;
-    }
+    // Brand scoping: Owner sees all brands; Team Lead, Sales Rep & chat-enabled Marketer are restricted to assigned brands
+    const allowedBrandsList = await getAllowedBrandIds(sessionUser);
+    const allowedBrandIds: string[] | undefined =
+      allowedBrandsList === null ? undefined : allowedBrandsList;
 
     // Build Prisma where clause
     const whereClause: any = {};

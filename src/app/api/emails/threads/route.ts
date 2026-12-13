@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand, canAccessLead, getAllowedBrandIds } from "@/lib/accessControl";
 import { syncAllPendingEmailInteractions } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -120,6 +121,9 @@ export async function GET(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role === "marketer") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
 
     await syncAllPendingEmailInteractions();
 
@@ -128,30 +132,30 @@ export async function GET(request: NextRequest) {
     const brand = searchParams.get("brand") || "all";
     const query = searchParams.get("q") || "";
 
-    // Role-based brand & lead visibility scope (Owners & Sales Leads see all; Reps see assigned brands / leads)
+    // Role-based brand & lead visibility scope (Owner sees all; Sales Lead sees assigned brands; Reps see their own leads + unlinked brand threads)
     let accessScope: any = undefined;
-    if (sessionUser.role !== "owner" && sessionUser.role !== "sales_lead") {
-      const assignedIds: string[] = [];
-      if (sessionUser.assignedBrandId) assignedIds.push(sessionUser.assignedBrandId);
-      if (sessionUser.assignedBrandIds) {
-        try {
-          const parsed = JSON.parse(sessionUser.assignedBrandIds);
-          if (Array.isArray(parsed)) assignedIds.push(...parsed);
-        } catch {}
-      }
-
+    if (sessionUser.role !== "owner") {
+      const allowedBrandIds = (await getAllowedBrandIds(sessionUser)) || [];
       const [personas, repLeads] = await Promise.all([
         prisma.brandPersona.findMany({
           where: { userId: sessionUser.id },
           include: { brand: { select: { id: true, name: true } } },
         }),
         prisma.lead.findMany({
-          where: { closerId: sessionUser.id },
+          where:
+            sessionUser.role === "sales_lead"
+              ? { brandId: { in: allowedBrandIds } }
+              : {
+                  OR: [
+                    { closerId: sessionUser.id },
+                    { closerId: null, pipelineStage: "Cold Lead Pool", brandId: { in: allowedBrandIds } },
+                  ],
+                },
           select: { id: true },
         }),
       ]);
 
-      const brandIds = Array.from(new Set([...assignedIds, ...personas.map((p) => p.brandId)]));
+      const brandIds = Array.from(new Set([...allowedBrandIds, ...personas.map((p) => p.brandId)]));
       const brands = brandIds.length
         ? await prisma.brand.findMany({
             where: { id: { in: brandIds } },
@@ -166,12 +170,23 @@ export async function GET(request: NextRequest) {
       );
       const repLeadIds = repLeads.map((l) => l.id);
 
-      const orConditions: any[] = [];
-      if (brandIds.length > 0) orConditions.push({ brandId: { in: brandIds } });
-      if (brandNames.length > 0) orConditions.push({ brandName: { in: brandNames } });
-      if (repLeadIds.length > 0) orConditions.push({ leadId: { in: repLeadIds } });
+      const brandMatchConditions: any[] = [];
+      if (brandIds.length > 0) brandMatchConditions.push({ brandId: { in: brandIds } });
+      if (brandNames.length > 0) brandMatchConditions.push({ brandName: { in: brandNames } });
+      if (repLeadIds.length > 0) brandMatchConditions.push({ leadId: { in: repLeadIds } });
 
-      accessScope = orConditions.length > 0 ? { OR: orConditions } : { id: "__none__" };
+      if (brandMatchConditions.length === 0) {
+        accessScope = { id: "__none__" };
+      } else if (sessionUser.role === "sales_lead") {
+        accessScope = { OR: brandMatchConditions };
+      } else {
+        accessScope = {
+          AND: [
+            { OR: brandMatchConditions },
+            { OR: [{ leadId: null }, { leadId: { in: repLeadIds } }] },
+          ],
+        };
+      }
     }
 
     // Build filter
@@ -245,6 +260,9 @@ export async function POST(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role === "marketer") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
 
     const body = await request.json();
     const {
@@ -268,13 +286,36 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "authorEmail and subject are required" }, { status: 400 });
     }
 
+    let resolvedBrandId = brandId || sessionUser.assignedBrandId || null;
+    if (!resolvedBrandId && brandName) {
+      const matched = await prisma.brand.findFirst({ where: { name: brandName }, select: { id: true } }).catch(() => null);
+      if (matched) resolvedBrandId = matched.id;
+    }
+
+    if (!(await canAccessBrand(sessionUser, resolvedBrandId))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
+
+    if (leadId) {
+      const targetLead = await prisma.lead.findUnique({
+        where: { id: String(leadId) },
+        select: { id: true, brandId: true, closerId: true, pipelineStage: true },
+      });
+      if (!targetLead) {
+        return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
+      }
+      if (!(await canAccessLead(sessionUser, targetLead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+      }
+    }
+
     const thread = await prisma.emailThread.create({
       data: {
         authorName: authorName || authorEmail.split("@")[0],
         authorEmail,
         authorPhone: authorPhone || null,
         brandName: brandName || sessionUser.assignedBrandName || "Publishing Desk",
-        brandId: brandId || sessionUser.assignedBrandId || null,
+        brandId: resolvedBrandId,
         closerPersona: closerPersona || sessionUser.westernPersonaName || sessionUser.realFullName || "Sales Specialist",
         subject,
         snippet: snippet || "",

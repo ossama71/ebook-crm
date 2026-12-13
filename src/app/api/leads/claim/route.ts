@@ -37,6 +37,12 @@ export async function POST(request: NextRequest) {
       "Senior Acquisitions Director";
 
     const isFollowups = destination === "followups" || targetStage === "Hot Assigned";
+    if (isFollowups && sessionUser.role === "marketer") {
+      return NextResponse.json(
+        { success: false, error: "Marketers cannot claim leads into personal sales follow-ups." },
+        { status: 403 }
+      );
+    }
     const resolvedStage = isFollowups ? "Hot Assigned" : "Campaigns";
 
     // Resolve or create campaign category if routing to Campaigns

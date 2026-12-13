@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { generateAiText } from "@/lib/ai";
+import { getCurrentTenantId } from "@/lib/tenantContext";
+import { withResolvedTenant } from "@/lib/tenantRequest";
 import {
   CHAT_SUMMARY_SYSTEM_PROMPT,
   buildChatSummaryPrompt,
@@ -17,7 +19,12 @@ export type SummaryTriggerReason =
   | "manual_call"
   | "manual_sms";
 
-// Prevent concurrent duplicate summarizations for the same visitorId
+function getTenantScopedVisitorKey(visitorId: string, explicitTenantId?: string): string {
+  const tenantId = explicitTenantId || getCurrentTenantId() || "omni-tenant-01";
+  return `${tenantId}:${visitorId}`;
+}
+
+// Prevent concurrent duplicate summarizations for the same tenant + visitorId
 const inFlightVisitors = new Set<string>();
 
 // Debounced timers when a visitor closes/leaves a browser tab so normal
@@ -30,39 +37,44 @@ const LEAVE_SUMMARY_DELAY_MS = 20_000;
  * Cancels any pending visitor_left auto-summary timer (called whenever the
  * visitor returns, polls, navigates pages, or sends a new message).
  */
-export function cancelPendingVisitorLeaveSummary(visitorId: string) {
-  const existing = pendingLeaveTimers.get(visitorId);
+export function cancelPendingVisitorLeaveSummary(visitorId: string, explicitTenantId?: string) {
+  const key = getTenantScopedVisitorKey(visitorId, explicitTenantId);
+  const existing = pendingLeaveTimers.get(key);
   if (existing) {
     clearTimeout(existing);
-    pendingLeaveTimers.delete(visitorId);
+    pendingLeaveTimers.delete(key);
   }
 }
 
 /**
  * Schedules a delayed auto-summary when the visitor's browser sends `leave_page`.
  * If the visitor stays offline after 20 seconds and has unsummarized dialogue,
- * a new timeline point is created automatically.
+ * a new timeline point is created automatically inside the visitor's tenant DB context.
  */
-export function scheduleVisitorLeaveSummary(visitorId: string) {
-  cancelPendingVisitorLeaveSummary(visitorId);
+export function scheduleVisitorLeaveSummary(visitorId: string, explicitTenantId?: string) {
+  const tenantId = explicitTenantId || getCurrentTenantId() || "omni-tenant-01";
+  const key = getTenantScopedVisitorKey(visitorId, tenantId);
+  cancelPendingVisitorLeaveSummary(visitorId, tenantId);
 
   const timer = setTimeout(async () => {
-    pendingLeaveTimers.delete(visitorId);
+    pendingLeaveTimers.delete(key);
     try {
-      const visitor = await prisma.liveVisitor.findUnique({
-        where: { id: visitorId },
-        select: { id: true, isOnline: true, lastActive: true },
-      });
-      if (!visitor) return;
+      await withResolvedTenant(tenantId, async () => {
+        const visitor = await prisma.liveVisitor.findUnique({
+          where: { id: visitorId },
+          select: { id: true, isOnline: true, lastActive: true },
+        });
+        if (!visitor) return;
 
-      const msSinceActive = Date.now() - new Date(visitor.lastActive).getTime();
-      if (visitor.isOnline && msSinceActive < 15_000) {
-        return;
-      }
+        const msSinceActive = Date.now() - new Date(visitor.lastActive).getTime();
+        if (visitor.isOnline && msSinceActive < 15_000) {
+          return;
+        }
 
-      await summarizeAndSaveVisitorChat({
-        visitorId,
-        reason: "visitor_left",
+        await summarizeAndSaveVisitorChat({
+          visitorId,
+          reason: "visitor_left",
+        });
       });
     } catch (err) {
       console.warn("[AutoChatSummary] Deferred visitor_left summary skipped:", err);
@@ -72,7 +84,7 @@ export function scheduleVisitorLeaveSummary(visitorId: string) {
   if (typeof (timer as any).unref === "function") {
     (timer as any).unref();
   }
-  pendingLeaveTimers.set(visitorId, timer);
+  pendingLeaveTimers.set(key, timer);
 }
 
 /**
@@ -435,11 +447,12 @@ export async function summarizeAndSaveVisitorChat(params: {
     cancelPendingVisitorLeaveSummary(visitorId);
   }
 
-  if (inFlightVisitors.has(visitorId)) {
+  const inFlightKey = getTenantScopedVisitorKey(visitorId);
+  if (inFlightVisitors.has(inFlightKey)) {
     return { created: false, skipped: true, reason: "in_flight" };
   }
 
-  inFlightVisitors.add(visitorId);
+  inFlightVisitors.add(inFlightKey);
   try {
     const visitor = await prisma.liveVisitor.findUnique({
       where: { id: visitorId },
@@ -621,7 +634,7 @@ export async function summarizeAndSaveVisitorChat(params: {
       error: err instanceof Error ? err.message : "Summarization error",
     };
   } finally {
-    inFlightVisitors.delete(visitorId);
+    inFlightVisitors.delete(inFlightKey);
   }
 }
 

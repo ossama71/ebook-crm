@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand, canAccessLead, getAllowedBrandIds } from "@/lib/accessControl";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { readUploadedObject } from "@/lib/objectStorage";
 import { wsHub } from "@/lib/realtime/wsHub";
@@ -177,6 +178,14 @@ export async function POST(
     const config = campaign.configJson ? JSON.parse(campaign.configJson) : {};
     const requestedBrandId: string | null =
       approachingBrandId !== undefined ? approachingBrandId || null : campaign.brandId || null;
+
+    if (!(await canAccessBrand(sessionUser, campaign.brandId, campaign.createdById === sessionUser.id))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Campaign brand access denied" }, { status: 403 });
+    }
+    if (requestedBrandId && !(await canAccessBrand(sessionUser, requestedBrandId))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Approaching brand access denied" }, { status: 403 });
+    }
+
     const requestedBrandRecord = requestedBrandId
       ? await prisma.brand
           .findUnique({ where: { id: requestedBrandId }, select: { id: true, name: true } })
@@ -193,6 +202,10 @@ export async function POST(
       if (!existingLog || existingLog.campaignId !== campaign.id) {
         return NextResponse.json({ success: false, error: "Execution log not found" }, { status: 404 });
       }
+      const targetLead = await prisma.lead.findUnique({ where: { id: existingLog.leadId } });
+      if (!targetLead || !(await canAccessLead(sessionUser, targetLead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+      }
       const isOptOut = /stop|opt.?out|unsubscribe|dnc/i.test(manualOutcome);
       const isPositive = /reply|positive|booked|interested|call me|accepted|proposal|ready to buy|deposit/i.test(manualOutcome);
 
@@ -204,7 +217,7 @@ export async function POST(
         },
       });
 
-      const lead = await prisma.lead.findUnique({ where: { id: existingLog.leadId } });
+      const lead = targetLead;
       if (lead) {
         const attr = await resolveStructuredAttribution({
           sessionUser,
@@ -329,12 +342,21 @@ export async function POST(
 
     // Send a single preview/test email without logging against real leads
     if (action === "send_test_email" && sendTestTo) {
+      const allowedTestBrands = await getAllowedBrandIds(sessionUser);
+      const sampleLeadWhere: any = {
+        pipelineStage: { in: ["Campaigns", "Newly Claimed"] },
+        campaignCategoryId: campaign.categoryId ?? null,
+      };
+      if (allowedTestBrands !== null) {
+        if (sessionUser.role === "sales_lead" || sessionUser.role === "marketer") {
+          sampleLeadWhere.OR = [{ brandId: { in: allowedTestBrands } }, { brandId: null }];
+        } else {
+          sampleLeadWhere.closerId = sessionUser.id;
+        }
+      }
       const sampleLead =
         (await prisma.lead.findFirst({
-          where: {
-            pipelineStage: { in: ["Campaigns", "Newly Claimed"] },
-            campaignCategoryId: campaign.categoryId ?? null,
-          },
+          where: sampleLeadWhere,
           include: { books: true },
         })) || {
           authorName: "Sample Author",
@@ -469,6 +491,7 @@ export async function POST(
     }
 
     // Fetch target leads in this campaign's category (Brand selects which brand we approach FROM, not filter)
+    const allowedExecBrands = await getAllowedBrandIds(sessionUser);
     const whereClause: any = {
       pipelineStage: { in: ["Campaigns", "Newly Claimed"] },
       campaignCategoryId: campaign.categoryId ?? null,
@@ -476,8 +499,12 @@ export async function POST(
     if (Array.isArray(requestedLeadIds) && requestedLeadIds.length > 0) {
       whereClause.id = { in: requestedLeadIds };
     }
-    if (sessionUser.role !== "owner" && sessionUser.role !== "sales_lead") {
-      whereClause.closerId = sessionUser.id;
+    if (allowedExecBrands !== null) {
+      if (sessionUser.role === "sales_lead" || sessionUser.role === "marketer") {
+        whereClause.OR = [{ brandId: { in: allowedExecBrands } }, { brandId: null }];
+      } else {
+        whereClause.closerId = sessionUser.id;
+      }
     }
 
     const leads = await prisma.lead.findMany({

@@ -108,6 +108,12 @@ export async function POST(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role !== "owner" && sessionUser.role !== "sales_lead") {
+      return NextResponse.json(
+        { success: false, error: "Only the Company Owner or Sales Team Lead can create shared email templates." },
+        { status: 403 }
+      );
+    }
 
     const body = await request.json();
     const { category, title, description, subject, bodyHtml, defaultAttachmentsJson } = body;
@@ -142,6 +148,12 @@ export async function PATCH(request: NextRequest) {
     const sessionUser = await getSessionUser();
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    if (sessionUser.role !== "owner" && sessionUser.role !== "sales_lead") {
+      return NextResponse.json(
+        { success: false, error: "Only the Company Owner or Sales Team Lead can modify shared email templates." },
+        { status: 403 }
+      );
     }
 
     const body = await request.json();

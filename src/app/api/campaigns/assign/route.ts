@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessLead } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveStructuredAttribution } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -24,10 +25,40 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "leadIds array is required" }, { status: 400 });
     }
 
-    const leads = await prisma.lead.findMany({
+    if (sessionUser.role === "marketer" && targetAction === "move_to_followups") {
+      return NextResponse.json(
+        { success: false, error: "Marketers cannot move leads into personal sales follow-ups." },
+        { status: 403 }
+      );
+    }
+
+    const candidateLeads = await prisma.lead.findMany({
       where: { id: { in: leadIds } },
-      select: { id: true, brandId: true, brandName: true, closerPersona: true },
+      select: {
+        id: true,
+        brandId: true,
+        brandName: true,
+        closerId: true,
+        closerPersona: true,
+        pipelineStage: true,
+      },
     });
+
+    const leads: typeof candidateLeads = [];
+    for (const l of candidateLeads) {
+      if (await canAccessLead(sessionUser, l)) {
+        leads.push(l);
+      }
+    }
+
+    if (leads.length === 0) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You do not have permission to manage the selected leads." },
+        { status: 403 }
+      );
+    }
+
+    const authorizedLeadIds = leads.map((l) => l.id);
     const attr = await resolveStructuredAttribution({
       sessionUser,
       brandId: leads[0]?.brandId,
@@ -38,7 +69,7 @@ export async function POST(request: NextRequest) {
 
     if (targetAction === "move_to_followups") {
       await prisma.lead.updateMany({
-        where: { id: { in: leadIds } },
+        where: { id: { in: authorizedLeadIds } },
         data: {
           pipelineStage: "Hot Assigned",
           campaignCategoryId: null,
@@ -62,10 +93,12 @@ export async function POST(request: NextRequest) {
       });
     } else if (targetAction === "release_to_pool") {
       await prisma.lead.updateMany({
-        where: { id: { in: leadIds } },
+        where: { id: { in: authorizedLeadIds } },
         data: {
           pipelineStage: "Cold Lead Pool",
           campaignCategoryId: null,
+          closerId: null,
+          closerPersona: "Pending Assignment",
           releasedToPoolAt: new Date(),
           releasedByPersona: actorLabel,
           releaseReason: releaseReason || "Released from Campaigns",
@@ -99,7 +132,7 @@ export async function POST(request: NextRequest) {
       }
 
       await prisma.lead.updateMany({
-        where: { id: { in: leadIds } },
+        where: { id: { in: authorizedLeadIds } },
         data: {
           pipelineStage: "Campaigns",
           campaignCategoryId: resolvedCatId,
@@ -123,7 +156,7 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      wsHub.broadcastToRoom("reps_floor", "lead:updated", { leadIds, targetAction, targetCategoryId });
+      wsHub.broadcastToRoom("reps_floor", "lead:updated", { leadIds: authorizedLeadIds, targetAction, targetCategoryId });
     } catch {}
 
     return NextResponse.json({ success: true, count: leads.length });

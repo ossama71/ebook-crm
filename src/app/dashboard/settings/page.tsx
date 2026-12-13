@@ -1046,7 +1046,7 @@ export default function SettingsPage() {
                       </div>
 
                       <a
-                        href={`${origin}/chat-demo?brandId=${encodeURIComponent(brand.id)}`}
+                        href={`${origin}/chat-demo?brandId=${encodeURIComponent(brand.id)}${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}`}
                         target="_blank"
                         rel="noreferrer"
                         className="px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition flex items-center gap-1 cursor-pointer shrink-0"
@@ -1908,7 +1908,7 @@ export default function SettingsPage() {
                           </div>
 
                           <a
-                            href={`${origin}/chat-demo?brandId=${encodeURIComponent(brand.id)}`}
+                            href={`${origin}/chat-demo?brandId=${encodeURIComponent(brand.id)}${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}`}
                             target="_blank"
                             rel="noreferrer"
                             className="px-4 py-2 rounded-xl text-white font-extrabold text-xs shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
@@ -1921,12 +1921,12 @@ export default function SettingsPage() {
 
                         <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
                           <span className="text-xs font-mono text-indigo-200 truncate select-all">
-                            {origin}/chat-demo?brandId={brand.id}
+                            {origin}/chat-demo?brandId={encodeURIComponent(brand.id)}{currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}
                           </span>
                           <button
                             type="button"
                             onClick={() =>
-                              handleCopyBrandSnippet(brand.id, "link", `${origin}/chat-demo?brandId=${brand.id}`)
+                              handleCopyBrandSnippet(brand.id, "link", `${origin}/chat-demo?brandId=${encodeURIComponent(brand.id)}${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}`)
                             }
                             className="px-3 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 border border-indigo-500/30 text-xs font-bold transition flex items-center gap-1 cursor-pointer shrink-0"
                           >
@@ -2018,7 +2018,7 @@ export default function SettingsPage() {
                             <pre className="p-3 rounded-xl bg-slate-900 text-slate-200 font-mono text-[11px] overflow-x-auto leading-relaxed border border-slate-800 select-all">
 {`<!-- PublishFlow Embedded Live Chat for ${brand.name} -->
 <iframe 
-  src="${origin}/chat-demo?brandId=${brand.id}&embedded=true${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}" 
+  src="${origin}/chat-demo?brandId=${encodeURIComponent(brand.id)}&embedded=true${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}" 
   width="100%" 
   height="640" 
   style="border: none; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);" 
@@ -2033,7 +2033,7 @@ export default function SettingsPage() {
                               handleCopyBrandSnippet(
                                 brand.id,
                                 "iframe",
-                                `<!-- PublishFlow Embedded Live Chat for ${brand.name} -->\n<iframe \n  src="${origin}/chat-demo?brandId=${brand.id}&embedded=true${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}" \n  width="100%" \n  height="640" \n  style="border: none; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);" \n  allow="microphone; autoplay; clipboard-write">\n</iframe>`
+                                `<!-- PublishFlow Embedded Live Chat for ${brand.name} -->\n<iframe \n  src="${origin}/chat-demo?brandId=${encodeURIComponent(brand.id)}&embedded=true${currentUser?.tenantId && currentUser.tenantId !== "omni-tenant-01" ? `&tenant=${encodeURIComponent(currentUser.tenantId)}` : ""}" \n  width="100%" \n  height="640" \n  style="border: none; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);" \n  allow="microphone; autoplay; clipboard-write">\n</iframe>`
                               )
                             }
                             className="w-full py-2 px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"

@@ -1,9 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { getAllowedBrandIds, safeParseStringArray } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 
 const repsConcurrencyCache = new Map<string, { data: any; expiry: number }>();
+
+function filterPayloadForUser(
+  payload: any,
+  userId: string,
+  allowedBrandIds: string[] | null
+) {
+  if (allowedBrandIds === null) {
+    return {
+      ...payload,
+      reps: (payload.reps || []).map(({ brandIds: _b, ...rest }: any) => rest),
+    };
+  }
+  const filteredReps = (payload.reps || [])
+    .filter(
+      (r: any) =>
+        r.userId === userId ||
+        r.role === "owner" ||
+        (Array.isArray(r.brandIds) && r.brandIds.some((bid: string) => allowedBrandIds.includes(bid)))
+    )
+    .map(({ brandIds: _b, ...rest }: any) => rest);
+  return {
+    ...payload,
+    reps: filteredReps,
+  };
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -12,11 +38,12 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
     const tenantKey = sessionUser.tenantId || "omni-tenant-01";
+    const allowedBrands = await getAllowedBrandIds(sessionUser);
 
     const now = Date.now();
     const cached = repsConcurrencyCache.get(tenantKey);
     if (cached && cached.expiry > now) {
-      return NextResponse.json(cached.data);
+      return NextResponse.json(filterPayloadForUser(cached.data, sessionUser.id, allowedBrands));
     }
 
     // Touch current user's presence heartbeat (throttled to once every 30s to avoid DB write thrashing)
@@ -46,6 +73,9 @@ export async function GET(request: NextRequest) {
         realFullName: true,
         westernPersonaName: true,
         role: true,
+        assignedBrandId: true,
+        assignedBrandIds: true,
+        leadAssignedBrandIds: true,
         floorAvailability: true,
         floorStatusNote: true,
         floorStatusUpdatedAt: true,
@@ -123,11 +153,20 @@ export async function GET(request: NextRequest) {
         status = "online";
       }
 
+      const staffBrandIds = Array.from(
+        new Set([
+          ...(staff.assignedBrandId ? [staff.assignedBrandId] : []),
+          ...safeParseStringArray(staff.assignedBrandIds),
+          ...(staff.role === "sales_lead" ? safeParseStringArray(staff.leadAssignedBrandIds) : []),
+        ])
+      );
+
       return {
         userId: staff.id,
         realFullName: staff.realFullName,
         westernPersonaName: staff.westernPersonaName || staff.realFullName,
         role: staff.role,
+        brandIds: staffBrandIds,
         isOnline: availability !== "offline",
         status,
         floorAvailability: availability,
@@ -161,7 +200,7 @@ export async function GET(request: NextRequest) {
     };
     repsConcurrencyCache.set(tenantKey, { data: responsePayload, expiry: Date.now() + 3000 });
 
-    return NextResponse.json(responsePayload);
+    return NextResponse.json(filterPayloadForUser(responsePayload, sessionUser.id, allowedBrands));
   } catch (error) {
     return apiErrorResponse(error, "API radar/reps-concurrency/route.ts", "Failed to load rep concurrency metrics");
   }

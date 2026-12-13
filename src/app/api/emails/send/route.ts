@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessBrand, canAccessEmailThread, canAccessLead } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
@@ -13,6 +14,9 @@ export async function POST(request: NextRequest) {
     const sessionUser = await getSessionUser();
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    if (sessionUser.role === "marketer") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
     const body = await request.json();
 
@@ -57,11 +61,15 @@ export async function POST(request: NextRequest) {
         where: { id: activeThreadId },
         include: { messages: { orderBy: { sentAt: "desc" }, take: 1 } },
       });
-      if (existingThread) {
-        if (!resolvedBrandId && existingThread.brandId) resolvedBrandId = existingThread.brandId;
-        if (!resolvedBrandName && existingThread.brandName) resolvedBrandName = existingThread.brandName;
-        previousMessageId = existingThread.messages[0]?.messageId || undefined;
+      if (!existingThread) {
+        return NextResponse.json({ success: false, error: "Thread not found" }, { status: 404 });
       }
+      if (!(await canAccessEmailThread(sessionUser, existingThread))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Thread access denied" }, { status: 403 });
+      }
+      if (!resolvedBrandId && existingThread.brandId) resolvedBrandId = existingThread.brandId;
+      if (!resolvedBrandName && existingThread.brandName) resolvedBrandName = existingThread.brandName;
+      previousMessageId = existingThread.messages[0]?.messageId || undefined;
     }
 
     if (!resolvedBrandId && resolvedBrandName) {
@@ -82,6 +90,23 @@ export async function POST(request: NextRequest) {
     if (!resolvedBrandName && resolvedBrandId) {
       const b = await prisma.brand.findUnique({ where: { id: resolvedBrandId }, select: { name: true } });
       if (b) resolvedBrandName = b.name;
+    }
+
+    if (!(await canAccessBrand(sessionUser, resolvedBrandId))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
+
+    if (leadId) {
+      const targetLead = await prisma.lead.findUnique({
+        where: { id: String(leadId) },
+        select: { id: true, brandId: true, closerId: true, pipelineStage: true },
+      });
+      if (!targetLead) {
+        return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
+      }
+      if (!(await canAccessLead(sessionUser, targetLead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+      }
     }
 
     const finalBrandName = resolvedBrandName || "Publishing Desk";

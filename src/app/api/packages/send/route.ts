@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canAccessBrand } from "@/lib/accessControl";
+import { canAccessBrand, canAccessLead, canAccessVisitor } from "@/lib/accessControl";
 import { sendEmail, getActiveEmailSettings } from "@/lib/email";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -24,6 +24,9 @@ export async function POST(request: NextRequest) {
     const sessionUser = await getSessionUser();
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    if (sessionUser.role === "marketer") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
     const body = await request.json();
@@ -57,9 +60,30 @@ export async function POST(request: NextRequest) {
       brandName: brandName || null,
     });
     const effectiveBrandId = attribution.brandId || brandId || null;
-    if (!(await canAccessBrand(sessionUser, effectiveBrandId, true))) {
+    if (!(await canAccessBrand(sessionUser, effectiveBrandId))) {
       return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
     }
+
+    if (visitorId) {
+      const targetVisitor = await prisma.liveVisitor.findUnique({
+        where: { id: String(visitorId) },
+        select: { id: true, brandId: true, assignedRepId: true, joinedRepsJson: true },
+      });
+      if (!targetVisitor || !(await canAccessVisitor(sessionUser, targetVisitor))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Visitor access denied" }, { status: 403 });
+      }
+    }
+
+    if (leadId) {
+      const targetLead = await prisma.lead.findUnique({
+        where: { id: String(leadId) },
+        select: { id: true, brandId: true, closerId: true, pipelineStage: true },
+      });
+      if (!targetLead || !(await canAccessLead(sessionUser, targetLead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+      }
+    }
+
     const effectiveBrandName = attribution.brandName || brandName || "Publishing Desk";
     const effectivePseudonym = attribution.pseudonym || sessionUser.realFullName;
 

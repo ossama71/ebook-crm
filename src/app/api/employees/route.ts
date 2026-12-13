@@ -67,7 +67,7 @@ export async function GET(req: NextRequest) {
           { assignedBrandId: { in: scopedBrandIds } },
           ...scopedBrandIds.map((bId) => ({ assignedBrandIds: { contains: bId } })),
         ];
-      } else if (!isSalesLead) {
+      } else {
         whereClause.id = sessionUser.id;
       }
     }

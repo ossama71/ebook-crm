@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { canAccessBrand, canAccessLead } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 import {
   generateIndividualEmailWithAi,
@@ -41,6 +42,10 @@ export async function POST(request: NextRequest) {
       categoryName,
     } = body;
 
+    if (brandId && !(await canAccessBrand(sessionUser, String(brandId)))) {
+      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
+
     if (mode === "campaign_ai_lead") {
       if (!leadId) {
         return NextResponse.json(
@@ -50,10 +55,13 @@ export async function POST(request: NextRequest) {
       }
       const lead = await prisma.lead.findUnique({
         where: { id: String(leadId) },
-        select: { id: true, brandId: true, brandName: true, closerPersona: true },
+        select: { id: true, brandId: true, brandName: true, closerId: true, pipelineStage: true, closerPersona: true },
       });
       if (!lead) {
         return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
+      }
+      if (!(await canAccessLead(sessionUser, lead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
       }
 
       const attr = await resolveStructuredAttribution({
@@ -92,6 +100,9 @@ export async function POST(request: NextRequest) {
       });
       if (!lead) {
         return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
+      }
+      if (!(await canAccessLead(sessionUser, lead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
       }
 
       const attr = await resolveStructuredAttribution({
@@ -162,6 +173,33 @@ export async function POST(request: NextRequest) {
     }
 
     // Default: 1-on-1 Individual Lead Email (Compose or Reply)
+    if (leadId) {
+      const targetLead = await prisma.lead.findUnique({
+        where: { id: String(leadId) },
+        select: { id: true, brandId: true, closerId: true, pipelineStage: true },
+      });
+      if (!targetLead) {
+        return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
+      }
+      if (!(await canAccessLead(sessionUser, targetLead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+      }
+    } else if (recipientEmail && sessionUser.role !== "owner") {
+      const emailMatchedLead = await prisma.lead
+        .findFirst({
+          where: {
+            emailAddress: String(recipientEmail).trim().toLowerCase(),
+            ...(attr.brandId ? { brandId: attr.brandId } : {}),
+          },
+          select: { id: true, brandId: true, closerId: true, pipelineStage: true },
+          orderBy: { updatedAt: "desc" },
+        })
+        .catch(() => null);
+      if (emailMatchedLead && !(await canAccessLead(sessionUser, emailMatchedLead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+      }
+    }
+
     const result = await generateIndividualEmailWithAi({
       purpose: String(purpose || ""),
       personalizationEnabled: Boolean(personalizationEnabled),

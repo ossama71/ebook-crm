@@ -5,6 +5,13 @@ import { getCurrentTenantId, getTenantStore, runWithTenantStore } from "@/lib/te
 
 export const DEFAULT_TENANT_ID = "omni-tenant-01";
 
+export class TenantNotFoundError extends Error {
+  constructor(message = "The requested company workspace was not found.") {
+    super(message);
+    this.name = "TenantNotFoundError";
+  }
+}
+
 /**
  * Extracts a tenant identifier/slug from request query parameters or headers.
  */
@@ -22,7 +29,8 @@ export function extractTenantIdentifier(req?: NextRequest | null): string | null
 }
 
 /**
- * Resolves a tenant record by explicit slug/ID or falls back to the default workspace.
+ * Resolves a tenant record by explicit slug/ID, or falls back to the default
+ * workspace ONLY when no explicit identifier was provided.
  */
 export async function resolveTenantRecord(identifier?: string | null): Promise<ControlTenant | null> {
   const clean = identifier?.trim();
@@ -31,6 +39,7 @@ export async function resolveTenantRecord(identifier?: string | null): Promise<C
     if (byId) return byId;
     const bySlug = await getTenantBySlug(clean);
     if (bySlug) return bySlug;
+    return null;
   }
   return await getTenantById(DEFAULT_TENANT_ID);
 }
@@ -39,8 +48,10 @@ const globalForResolve = globalThis as unknown as {
   __omniResolveTenantId?: (identifier?: string | null) => Promise<string>;
 };
 globalForResolve.__omniResolveTenantId = async (identifier?: string | null) => {
-  const rec = await resolveTenantRecord(identifier).catch(() => null);
-  return rec?.id || DEFAULT_TENANT_ID;
+  const clean = identifier?.trim();
+  const rec = await resolveTenantRecord(clean).catch(() => null);
+  if (rec?.id) return rec.id;
+  return clean ? "" : DEFAULT_TENANT_ID;
 };
 
 /**
@@ -61,6 +72,9 @@ export async function withResolvedTenant<T>(
   }
 
   const tenant = await resolveTenantRecord(explicitId);
+  if (explicitId && !tenant) {
+    throw new TenantNotFoundError(`Workspace "${explicitId}" was not found.`);
+  }
   const tenantId = tenant?.id || getCurrentTenantId() || DEFAULT_TENANT_ID;
   const prismaClient = await getPrismaForTenant(tenantId);
 

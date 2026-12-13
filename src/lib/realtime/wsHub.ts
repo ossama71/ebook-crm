@@ -15,6 +15,7 @@ export type WsRole = "rep" | "visitor" | "system";
 export interface WsClientMeta {
   id: string;
   role: WsRole;
+  tenantId?: string;
   userId?: string;
   visitorId?: string;
   isAlive: boolean;
@@ -38,9 +39,11 @@ export class RealtimeWsHub {
    * Register a new client connection
    */
   public registerClient(ws: WebSocket, meta: Partial<WsClientMeta> = {}): WsClientMeta {
+    const tenantId = meta.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
     const fullMeta: WsClientMeta = {
       id: meta.id || `ws_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
       role: meta.role || "rep",
+      tenantId,
       userId: meta.userId,
       visitorId: meta.visitorId,
       isAlive: true,
@@ -50,7 +53,7 @@ export class RealtimeWsHub {
     this.socketRooms.set(ws, new Set());
 
     if (fullMeta.role === "visitor" && fullMeta.visitorId) {
-      this.setVisitorPresence(fullMeta.visitorId, { isOnline: true, isTabFocused: true });
+      this.setVisitorPresence(fullMeta.visitorId, { isOnline: true, isTabFocused: true }, tenantId);
     }
 
     return fullMeta;
@@ -96,15 +99,20 @@ export class RealtimeWsHub {
   public removeSocket(ws: WebSocket): void {
     const meta = this.clients.get(ws);
     if (meta?.visitorId) {
+      const targetTenant = meta.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
       let hasOther = false;
       for (const [otherWs, otherMeta] of this.clients) {
-        if (otherWs !== ws && otherMeta.visitorId === meta.visitorId) {
+        if (
+          otherWs !== ws &&
+          otherMeta.visitorId === meta.visitorId &&
+          (otherMeta.tenantId || DEFAULT_TENANT_ID) === targetTenant
+        ) {
           hasOther = true;
           break;
         }
       }
       if (!hasOther) {
-        this.setVisitorPresence(meta.visitorId, { isOnline: false, isTabFocused: false });
+        this.setVisitorPresence(meta.visitorId, { isOnline: false, isTabFocused: false }, targetTenant);
       }
     }
 
