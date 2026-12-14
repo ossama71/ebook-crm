@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
 import { testSmtpConfiguration } from "@/lib/email";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -18,10 +19,37 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { host, port, encryption, username, password, fromEmail, fromName, testRecipient, brandName } = body;
+    const {
+      host,
+      port,
+      encryption,
+      username,
+      password,
+      fromEmail,
+      fromName,
+      testRecipient,
+      brandName,
+      mailboxId,
+      brandId,
+    } = body;
 
     if (!host) {
       return NextResponse.json({ success: false, error: "SMTP Host is required" }, { status: 400 });
+    }
+
+    let resolvedPassword = typeof password === "string" ? password : "";
+    if (!resolvedPassword || /^•+$/.test(resolvedPassword)) {
+      if (mailboxId) {
+        const mb = await prisma.brandMailbox
+          .findUnique({ where: { id: String(mailboxId) }, select: { smtpPassword: true } })
+          .catch(() => null);
+        resolvedPassword = mb?.smtpPassword || "";
+      } else if (brandId) {
+        const ba = await prisma.brandEmailAccount
+          .findUnique({ where: { brandId: String(brandId) }, select: { smtpPassword: true } })
+          .catch(() => null);
+        resolvedPassword = ba?.smtpPassword || "";
+      }
     }
 
     const result = await testSmtpConfiguration({
@@ -29,7 +57,7 @@ export async function POST(request: NextRequest) {
       port: Number(port) || 587,
       encryption: encryption || "starttls",
       username: username || undefined,
-      password: password || undefined,
+      password: resolvedPassword || undefined,
       fromEmail: fromEmail || username || "noreply@publishflow.local",
       fromName: fromName || "Acquisitions Desk",
       testRecipient: testRecipient || undefined,
