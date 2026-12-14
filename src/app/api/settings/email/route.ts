@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
+import { verifySmtpCredentialsOnSave } from "@/lib/email";
 
 function maskEmailSettings(s: any) {
   if (!s) return s;
@@ -168,6 +169,35 @@ export async function PUT(request: NextRequest) {
           ? existingBrandAcc?.smtpPassword || null
           : body.smtpPassword || null;
 
+      let smtpVerified = false;
+      let verificationLatencyMs: number | undefined;
+      if (Boolean(body.useCustomSmtp) && !body.skipSmtpVerify) {
+        const verification = await verifySmtpCredentialsOnSave({
+          host: body.smtpHost,
+          port: body.smtpPort ? Number(body.smtpPort) : 587,
+          encryption: body.smtpEncryption || "starttls",
+          username: body.smtpUsername || body.fromEmail,
+          password: resolvedBrandPassword,
+          fromEmail: body.fromEmail || body.smtpUsername || "",
+          fromName: body.fromName || body.brandName || "Brand Relay",
+          brandName: body.brandName || "Brand Relay",
+          sendVerificationEmail: Boolean(body.sendVerificationEmail),
+        });
+        if (!verification.success) {
+          return NextResponse.json(
+            {
+              success: false,
+              smtpVerificationFailed: true,
+              error: verification.error || "SMTP verification failed.",
+              latencyMs: verification.latencyMs,
+            },
+            { status: 400 }
+          );
+        }
+        smtpVerified = true;
+        verificationLatencyMs = verification.latencyMs;
+      }
+
       const updatedAccount = await prisma.brandEmailAccount.upsert({
         where: { brandId },
         update: {
@@ -199,8 +229,12 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({
         success: true,
         scope: "brand",
+        smtpVerified,
+        verificationLatencyMs,
         brandAccount: maskBrandEmailAccount(updatedAccount),
-        message: "Brand email account saved successfully",
+        message: smtpVerified
+          ? `Brand relay verified (${verificationLatencyMs ?? 0}ms) and saved.`
+          : "Brand email account saved successfully",
       });
     }
 

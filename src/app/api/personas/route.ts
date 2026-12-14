@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser, invalidateSessionUserCache } from "@/lib/auth";
 import { safeParseStringArray } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
+import { verifySmtpCredentialsOnSave } from "@/lib/email";
 
 export async function GET(req: NextRequest) {
   try {
@@ -121,6 +122,8 @@ export async function POST(req: NextRequest) {
       smtpUsername,
       smtpPassword,
       isDefault,
+      skipSmtpVerify = false,
+      sendVerificationEmail = false,
     } = body;
 
     const effectiveUserId =
@@ -290,11 +293,36 @@ export async function POST(req: NextRequest) {
         resolvedSmtp.smtpHost = useCustomSmtp ? smtpHost?.trim() || null : null;
         resolvedSmtp.smtpPort = useCustomSmtp && smtpPort ? Number(smtpPort) : null;
         resolvedSmtp.smtpEncryption = useCustomSmtp ? smtpEncryption || "starttls" : "starttls";
-        resolvedSmtp.smtpUsername = useCustomSmtp ? smtpUsername?.trim() || null : null;
+        resolvedSmtp.smtpUsername = useCustomSmtp ? smtpUsername?.trim() || resolvedEmail : null;
         if (useCustomSmtp && smtpPassword && !/^•+$/.test(String(smtpPassword))) {
           resolvedSmtp.smtpPassword = String(smtpPassword).trim();
         } else if (!useCustomSmtp) {
           resolvedSmtp.smtpPassword = null;
+        }
+      }
+
+      if (resolvedSmtp.useCustomSmtp && !skipSmtpVerify) {
+        const verification = await verifySmtpCredentialsOnSave({
+          host: resolvedSmtp.smtpHost,
+          port: resolvedSmtp.smtpPort || 587,
+          encryption: resolvedSmtp.smtpEncryption,
+          username: resolvedSmtp.smtpUsername || resolvedEmail,
+          password: resolvedSmtp.smtpPassword,
+          fromEmail: resolvedEmail,
+          fromName: pseudonymName.trim(),
+          brandName: targetBrand.name,
+          sendVerificationEmail: Boolean(sendVerificationEmail),
+        });
+        if (!verification.success) {
+          return NextResponse.json(
+            {
+              success: false,
+              smtpVerificationFailed: true,
+              error: verification.error || "SMTP verification failed.",
+              latencyMs: verification.latencyMs,
+            },
+            { status: 400 }
+          );
         }
       }
 

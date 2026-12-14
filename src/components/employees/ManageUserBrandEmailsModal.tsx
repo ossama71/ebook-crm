@@ -18,6 +18,7 @@ import {
   Send,
   Plus,
   Trash2,
+  AlertCircle,
 } from "lucide-react";
 
 interface ManageUserBrandEmailsModalProps {
@@ -59,6 +60,8 @@ interface PersonaFormRow {
   smtpEncryption: string;
   smtpUsername: string;
   smtpPassword: string;
+  skipSmtpVerify?: boolean;
+  smtpError?: string | null;
 }
 
 export function ManageUserBrandEmailsModal({
@@ -164,6 +167,7 @@ export function ManageUserBrandEmailsModal({
       return;
     }
     setSavingBrandId(row.brandId);
+    updateRow(row.brandId, { smtpError: null });
     try {
       const res = await fetch("/api/personas", {
         method: "POST",
@@ -182,17 +186,24 @@ export function ManageUserBrandEmailsModal({
           smtpEncryption: row.smtpEncryption,
           smtpUsername: row.smtpUsername,
           smtpPassword: row.smtpPassword,
+          skipSmtpVerify: Boolean(row.skipSmtpVerify),
         }),
       });
       const data = await safeParseResponseJson(res);
       if (!res.ok || !data?.success) {
-        toast.error(await extractApiErrorMessage(res, "Failed to save brand identity.", data));
+        const msg = await extractApiErrorMessage(res, "Failed to save brand identity.", data);
+        if (data?.smtpVerificationFailed) {
+          updateRow(row.brandId, { smtpError: msg });
+        }
+        toast.error(msg);
         return;
       }
       setSavedBrandId(row.brandId);
       setTimeout(() => setSavedBrandId(null), 2200);
       updateRow(row.brandId, {
         isAddingNewEmail: false,
+        smtpError: null,
+        skipSmtpVerify: false,
         brandEmail: data.persona?.brandEmail || row.brandEmail,
       });
       toast.success(
@@ -383,7 +394,15 @@ export function ManageUserBrandEmailsModal({
                       ) : (
                         <Save className="w-3.5 h-3.5" />
                       )}
-                      <span>{savedBrandId === row.brandId ? "Saved!" : "Save & Assign"}</span>
+                      <span>
+                        {savingBrandId === row.brandId
+                          ? row.useCustomSmtp && row.isAddingNewEmail && !row.skipSmtpVerify
+                            ? "Verifying..."
+                            : "Saving..."
+                          : savedBrandId === row.brandId
+                          ? "Saved!"
+                          : "Save & Assign"}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -605,6 +624,23 @@ export function ManageUserBrandEmailsModal({
                           </button>
                         </div>
                       </div>
+                    </div>
+                  )}
+
+                  {row.smtpError && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1.5 text-[11px]">
+                      <div className="flex items-start gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                        <span className="font-semibold">{row.smtpError}</span>
+                      </div>
+                      <label className="flex items-center gap-2 cursor-pointer text-rose-800 font-semibold pl-5">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(row.skipSmtpVerify)}
+                          onChange={(e) => updateRow(row.brandId, { skipSmtpVerify: e.target.checked })}
+                        />
+                        <span>Skip SMTP check &amp; save anyway</span>
+                      </label>
                     </div>
                   )}
                 </div>

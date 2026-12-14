@@ -275,6 +275,79 @@ export async function testSmtpConfiguration(params: {
   };
 }
 
+/**
+ * Verifies SMTP credentials before saving a mailbox or brand relay configuration.
+ * Reuses testSmtpConfiguration so handshake, TLS, auth, and optional test dispatch share one path.
+ */
+export async function verifySmtpCredentialsOnSave(params: {
+  host?: string | null;
+  port?: number | null;
+  encryption?: string | null;
+  username?: string | null;
+  password?: string | null;
+  fromEmail: string;
+  fromName?: string | null;
+  brandName?: string | null;
+  sendVerificationEmail?: boolean;
+}): Promise<{
+  success: boolean;
+  error?: string;
+  latencyMs?: number;
+  messageId?: string;
+}> {
+  const host = String(params.host || "").trim();
+  const port = Number(params.port) || 587;
+  const encryption = String(params.encryption || "starttls").trim() || "starttls";
+  const username = String(params.username || "").trim();
+  const password = String(params.password || "").trim();
+
+  if (!host) {
+    return { success: false, error: "SMTP Host is required when SMTP credentials are enabled." };
+  }
+  if (!username) {
+    return { success: false, error: "SMTP Username / Account Email is required." };
+  }
+  if (!password) {
+    return { success: false, error: "SMTP / App Password is required." };
+  }
+
+  const result = await testSmtpConfiguration({
+    host,
+    port,
+    encryption,
+    username,
+    password,
+    fromEmail: params.fromEmail || username,
+    fromName: params.fromName || undefined,
+    brandName: params.brandName || undefined,
+    testRecipient: params.sendVerificationEmail ? params.fromEmail || username : undefined,
+  });
+
+  if (!result.success) {
+    const rawError = result.error || "SMTP connection check failed.";
+    let friendlyHint = "";
+    const lower = rawError.toLowerCase();
+    if (lower.includes("535") || lower.includes("username and password not accepted") || lower.includes("invalid login")) {
+      friendlyHint = host.includes("gmail")
+        ? " (For Gmail / Google Workspace, enable 2-Step Verification and use a 16-character App Password instead of your normal Gmail password.)"
+        : " (Double-check your SMTP Username and Password/App Password.)";
+    } else if (lower.includes("etimedout") || lower.includes("econnrefused") || lower.includes("enotfound")) {
+      friendlyHint = " (Check the SMTP Host, Port, and Encryption setting — e.g., STARTTLS on 587 or SSL on 465.)";
+    }
+    return {
+      success: false,
+      error: `SMTP Verification Failed: ${rawError}${friendlyHint}`,
+      latencyMs: result.latencyMs,
+    };
+  }
+
+  return {
+    success: true,
+    latencyMs: result.latencyMs,
+    messageId: result.messageId,
+  };
+}
+
 export async function sendEmail(options: SendEmailOptions): Promise<{
   success: boolean;
   messageId: string;

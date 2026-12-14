@@ -24,6 +24,7 @@ import {
   Trash2,
   UserCheck,
   Pencil,
+  AlertCircle,
 } from "lucide-react";
 import { ToggleSwitch } from "@/components/common/ToggleSwitch";
 
@@ -150,9 +151,15 @@ export function EmailSettingsTab() {
 
   // Brand SMTP Override Modal State
   const [editingBrandAccount, setEditingBrandAccount] = useState<BrandEmailAccount | null>(null);
+  const [brandModalError, setBrandModalError] = useState<string | null>(null);
+  const [skipBrandSmtpVerify, setSkipBrandSmtpVerify] = useState(false);
+  const [sendBrandVerificationEmail, setSendBrandVerificationEmail] = useState(false);
 
   // Add / Edit Brand Email Modal State
   const [editingMailbox, setEditingMailbox] = useState<Partial<BrandMailboxItem> & { brandId: string; brandName: string } | null>(null);
+  const [mailboxModalError, setMailboxModalError] = useState<string | null>(null);
+  const [skipMailboxSmtpVerify, setSkipMailboxSmtpVerify] = useState(false);
+  const [sendMailboxVerificationEmail, setSendMailboxVerificationEmail] = useState(false);
   const [savingMailbox, setSavingMailbox] = useState(false);
   const [assigningMailboxId, setAssigningMailboxId] = useState<string | null>(null);
   const toast = useToast();
@@ -217,12 +224,15 @@ export function EmailSettingsTab() {
     if (!editingBrandAccount) return;
     try {
       setSaving(true);
+      setBrandModalError(null);
       const res = await fetch("/api/settings/email", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           scope: "brand",
           ...editingBrandAccount,
+          skipSmtpVerify: skipBrandSmtpVerify,
+          sendVerificationEmail: sendBrandVerificationEmail,
         }),
       });
 
@@ -232,14 +242,22 @@ export function EmailSettingsTab() {
           ...prev,
           [editingBrandAccount.brandId]: data.brandAccount,
         }));
+        const successText = data.message || `${editingBrandAccount.brandName} email configuration updated!`;
         setEditingBrandAccount(null);
-        setToastMessage(`✓ ${editingBrandAccount.brandName} email configuration updated!`);
-        setTimeout(() => setToastMessage(null), 3500);
+        setBrandModalError(null);
+        setSkipBrandSmtpVerify(false);
+        setSendBrandVerificationEmail(false);
+        setToastMessage(`✓ ${successText}`);
+        setTimeout(() => setToastMessage(null), 4000);
       } else {
-        toast.error(await extractApiErrorMessage(res, "Failed to save brand email account.", data));
+        const msg = await extractApiErrorMessage(res, "Failed to save brand email account.", data);
+        setBrandModalError(msg);
+        toast.error(msg);
       }
     } catch (err) {
-      toast.error(getFriendlyErrorMessage(err, "Unable to update brand email account."));
+      const msg = getFriendlyErrorMessage(err, "Unable to update brand email account.");
+      setBrandModalError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -357,19 +375,27 @@ export function EmailSettingsTab() {
 
   const handleSaveMailbox = async () => {
     if (!editingMailbox || !editingMailbox.email?.trim()) {
+      setMailboxModalError("Please enter a valid brand email address.");
       toast.error("Please enter a valid brand email address.");
       return;
     }
     try {
       setSavingMailbox(true);
+      setMailboxModalError(null);
       const res = await fetch("/api/settings/email/mailboxes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(editingMailbox),
+        body: JSON.stringify({
+          ...editingMailbox,
+          skipSmtpVerify: skipMailboxSmtpVerify,
+          sendVerificationEmail: sendMailboxVerificationEmail,
+        }),
       });
       const data = await safeParseResponseJson(res);
       if (!res.ok || !data?.success) {
-        toast.error(await extractApiErrorMessage(res, "Failed to save brand email.", data));
+        const msg = await extractApiErrorMessage(res, "Failed to save brand email.", data);
+        setMailboxModalError(msg);
+        toast.error(msg);
         return;
       }
       const savedMb: BrandMailboxItem = data.mailbox;
@@ -382,10 +408,15 @@ export function EmailSettingsTab() {
         ), savedMb];
       });
       setEditingMailbox(null);
+      setMailboxModalError(null);
+      setSkipMailboxSmtpVerify(false);
+      setSendMailboxVerificationEmail(false);
       setToastMessage(`✓ ${data.message || "Brand email saved!"}`);
-      setTimeout(() => setToastMessage(null), 3500);
+      setTimeout(() => setToastMessage(null), 4000);
     } catch (err) {
-      toast.error(getFriendlyErrorMessage(err, "Unable to save brand email."));
+      const msg = getFriendlyErrorMessage(err, "Unable to save brand email.");
+      setMailboxModalError(msg);
+      toast.error(msg);
     } finally {
       setSavingMailbox(false);
     }
@@ -684,7 +715,10 @@ export function EmailSettingsTab() {
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setMailboxModalError(null);
+                        setSkipMailboxSmtpVerify(false);
+                        setSendMailboxVerificationEmail(false);
                         setEditingMailbox({
                           brandId: brand.id,
                           brandName: brand.name,
@@ -699,8 +733,8 @@ export function EmailSettingsTab() {
                           smtpUsername: "",
                           smtpPassword: "",
                           assignedUserId: "",
-                        })
-                      }
+                        });
+                      }}
                       className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-xs"
                     >
                       <Plus className="w-3.5 h-3.5 text-emerald-400" />
@@ -709,7 +743,10 @@ export function EmailSettingsTab() {
 
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setBrandModalError(null);
+                        setSkipBrandSmtpVerify(false);
+                        setSendBrandVerificationEmail(false);
                         setEditingBrandAccount(
                           acc || {
                             id: `acc-${brand.id}`,
@@ -724,8 +761,8 @@ export function EmailSettingsTab() {
                             isSpfVerified: true,
                             isDkimVerified: true,
                           }
-                        )
-                      }
+                        );
+                      }}
                       className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
                     >
                       <Sliders className="w-3.5 h-3.5 text-slate-400" />
@@ -783,12 +820,15 @@ export function EmailSettingsTab() {
 
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setMailboxModalError(null);
+                              setSkipMailboxSmtpVerify(false);
+                              setSendMailboxVerificationEmail(false);
                               setEditingMailbox({
                                 ...mb,
                                 smtpPassword: mb.hasSmtpPassword ? "••••••••" : "",
-                              })
-                            }
+                              });
+                            }}
                             title="Edit Brand Email"
                             className="p-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer"
                           >
@@ -1043,22 +1083,43 @@ export function EmailSettingsTab() {
                   </div>
                 </div>
               )}
+
+              <SmtpSaveVerificationBox
+                hasSmtpCredentials={Boolean(editingBrandAccount.useCustomSmtp)}
+                targetEmail={editingBrandAccount.fromEmail || editingBrandAccount.smtpUsername || ""}
+                sendVerificationEmail={sendBrandVerificationEmail}
+                onToggleSendVerification={setSendBrandVerificationEmail}
+                skipVerify={skipBrandSmtpVerify}
+                onToggleSkipVerify={setSkipBrandSmtpVerify}
+                errorMessage={brandModalError}
+              />
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setEditingBrandAccount(null)}
+                onClick={() => {
+                  setEditingBrandAccount(null);
+                  setBrandModalError(null);
+                }}
                 className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={saving}
                 onClick={handleSaveBrandAccount}
-                className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-xs cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
               >
-                Save Brand Account
+                {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {saving
+                    ? editingBrandAccount.useCustomSmtp && !skipBrandSmtpVerify
+                      ? "Verifying SMTP & Saving..."
+                      : "Saving..."
+                    : "Save Brand Account"}
+                </span>
               </button>
             </div>
           </div>
@@ -1183,7 +1244,7 @@ export function EmailSettingsTab() {
                   </div>
 
                   <div className="grid grid-cols-3 gap-2">
-                    <div className="col-span-2">
+                    <div>
                       <label className="block text-[11px] font-semibold text-slate-700 mb-1">SMTP Host</label>
                       <input
                         type="text"
@@ -1201,6 +1262,18 @@ export function EmailSettingsTab() {
                         onChange={e => setEditingMailbox({ ...editingMailbox, smtpPort: Number(e.target.value) })}
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono"
                       />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">Encryption</label>
+                      <select
+                        value={editingMailbox.smtpEncryption || "starttls"}
+                        onChange={e => setEditingMailbox({ ...editingMailbox, smtpEncryption: e.target.value })}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold"
+                      >
+                        <option value="starttls">STARTTLS (587)</option>
+                        <option value="ssl">SSL (465)</option>
+                        <option value="none">None (25)</option>
+                      </select>
                     </div>
                   </div>
 
@@ -1228,12 +1301,25 @@ export function EmailSettingsTab() {
                   </div>
                 </div>
               )}
+
+              <SmtpSaveVerificationBox
+                hasSmtpCredentials={Boolean(editingMailbox.useCustomSmtp)}
+                targetEmail={editingMailbox.email || editingMailbox.smtpUsername || ""}
+                sendVerificationEmail={sendMailboxVerificationEmail}
+                onToggleSendVerification={setSendMailboxVerificationEmail}
+                skipVerify={skipMailboxSmtpVerify}
+                onToggleSkipVerify={setSkipMailboxSmtpVerify}
+                errorMessage={mailboxModalError}
+              />
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setEditingMailbox(null)}
+                onClick={() => {
+                  setEditingMailbox(null);
+                  setMailboxModalError(null);
+                }}
                 className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
@@ -1245,10 +1331,81 @@ export function EmailSettingsTab() {
                 className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
               >
                 {savingMailbox && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{savingMailbox ? "Saving..." : "Save Brand Email"}</span>
+                <span>
+                  {savingMailbox
+                    ? editingMailbox.useCustomSmtp && !skipMailboxSmtpVerify
+                      ? "Verifying SMTP & Saving..."
+                      : "Saving..."
+                    : "Save Brand Email"}
+                </span>
               </button>
             </div>
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SmtpSaveVerificationBox({
+  hasSmtpCredentials,
+  targetEmail,
+  sendVerificationEmail,
+  onToggleSendVerification,
+  skipVerify,
+  onToggleSkipVerify,
+  errorMessage,
+}: {
+  hasSmtpCredentials: boolean;
+  targetEmail: string;
+  sendVerificationEmail: boolean;
+  onToggleSendVerification: (v: boolean) => void;
+  skipVerify: boolean;
+  onToggleSkipVerify: (v: boolean) => void;
+  errorMessage: string | null;
+}) {
+  if (!hasSmtpCredentials && !errorMessage) return null;
+
+  return (
+    <div className="space-y-2 pt-1">
+      {hasSmtpCredentials && (
+        <div className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200/80 space-y-1.5 text-[11px] text-indigo-900">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+            <span>Automatic SMTP login test runs on Save to confirm credentials work.</span>
+          </div>
+          <label className="flex items-center gap-2 cursor-pointer text-slate-700 font-medium pl-5">
+            <input
+              type="checkbox"
+              checked={sendVerificationEmail}
+              onChange={(e) => onToggleSendVerification(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            <span>
+              Also send a quick verification email to{" "}
+              <strong className="font-mono">{targetEmail || "this address"}</strong>
+            </span>
+          </label>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-2 text-[11px]">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="font-semibold leading-relaxed">{errorMessage}</div>
+          </div>
+          {hasSmtpCredentials && (
+            <label className="flex items-center gap-2 cursor-pointer text-rose-800 font-semibold pl-6">
+              <input
+                type="checkbox"
+                checked={skipVerify}
+                onChange={(e) => onToggleSkipVerify(e.target.checked)}
+                className="rounded border-rose-300"
+              />
+              <span>Skip SMTP verification &amp; save anyway (not recommended)</span>
+            </label>
+          )}
         </div>
       )}
     </div>

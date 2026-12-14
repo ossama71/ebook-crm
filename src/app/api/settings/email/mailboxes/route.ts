@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser, invalidateSessionUserCache } from "@/lib/auth";
 import { safeParseStringArray } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
+import { verifySmtpCredentialsOnSave } from "@/lib/email";
 
 function maskMailbox(mb: any) {
   if (!mb) return mb;
@@ -195,6 +196,8 @@ export async function POST(req: NextRequest) {
       smtpUsername,
       smtpPassword,
       assignedUserId,
+      skipSmtpVerify = false,
+      sendVerificationEmail = false,
     } = body;
 
     const cleanEmail = String(email || "").trim().toLowerCase();
@@ -260,6 +263,39 @@ export async function POST(req: NextRequest) {
     const cleanFromName =
       String(fromName || "").trim() || `${brand.name} Representative`;
     const cleanReplyTo = String(replyToEmail || "").trim().toLowerCase() || cleanEmail;
+    const cleanHost = isCustom ? String(smtpHost || "").trim() || null : null;
+    const cleanPort = isCustom && smtpPort ? Number(smtpPort) : null;
+    const cleanEncryption = isCustom ? String(smtpEncryption || "starttls") : "starttls";
+    const cleanUsername = isCustom ? String(smtpUsername || "").trim() || cleanEmail : null;
+
+    let smtpVerified = false;
+    let verificationLatencyMs: number | undefined;
+    if (isCustom && !skipSmtpVerify) {
+      const verification = await verifySmtpCredentialsOnSave({
+        host: cleanHost,
+        port: cleanPort || 587,
+        encryption: cleanEncryption,
+        username: cleanUsername,
+        password: resolvedPassword,
+        fromEmail: cleanEmail,
+        fromName: cleanFromName,
+        brandName: brand.name,
+        sendVerificationEmail: Boolean(sendVerificationEmail),
+      });
+      if (!verification.success) {
+        return NextResponse.json(
+          {
+            success: false,
+            smtpVerificationFailed: true,
+            error: verification.error || "SMTP connection check failed.",
+            latencyMs: verification.latencyMs,
+          },
+          { status: 400 }
+        );
+      }
+      smtpVerified = true;
+      verificationLatencyMs = verification.latencyMs;
+    }
 
     const previousAssignedUserId = existing?.assignedUserId || null;
 
@@ -272,10 +308,10 @@ export async function POST(req: NextRequest) {
             replyToEmail: cleanReplyTo,
             providerType: String(providerType || "custom_smtp"),
             useCustomSmtp: isCustom,
-            smtpHost: isCustom ? String(smtpHost || "").trim() || null : null,
-            smtpPort: isCustom && smtpPort ? Number(smtpPort) : null,
-            smtpEncryption: isCustom ? String(smtpEncryption || "starttls") : "starttls",
-            smtpUsername: isCustom ? String(smtpUsername || "").trim() || cleanEmail : null,
+            smtpHost: cleanHost,
+            smtpPort: cleanPort,
+            smtpEncryption: cleanEncryption,
+            smtpUsername: cleanUsername,
             smtpPassword: resolvedPassword,
             assignedUserId: nextAssignedUserId,
           },
@@ -289,10 +325,10 @@ export async function POST(req: NextRequest) {
             replyToEmail: cleanReplyTo,
             providerType: String(providerType || "custom_smtp"),
             useCustomSmtp: isCustom,
-            smtpHost: isCustom ? String(smtpHost || "").trim() || null : null,
-            smtpPort: isCustom && smtpPort ? Number(smtpPort) : null,
-            smtpEncryption: isCustom ? String(smtpEncryption || "starttls") : "starttls",
-            smtpUsername: isCustom ? String(smtpUsername || "").trim() || cleanEmail : null,
+            smtpHost: cleanHost,
+            smtpPort: cleanPort,
+            smtpEncryption: cleanEncryption,
+            smtpUsername: cleanUsername,
             smtpPassword: resolvedPassword,
             assignedUserId: nextAssignedUserId,
           },
@@ -306,12 +342,18 @@ export async function POST(req: NextRequest) {
       await syncPersonaWithMailbox(tenantId, nextAssignedUserId, saved);
     }
 
+    const verifiedSuffix = smtpVerified
+      ? ` (SMTP verified${verificationLatencyMs !== undefined ? ` in ${verificationLatencyMs}ms` : ""})`
+      : "";
+
     return NextResponse.json({
       success: true,
+      smtpVerified,
+      verificationLatencyMs,
       mailbox: maskMailbox(saved),
       message: nextAssignedUserId
-        ? `Saved ${cleanEmail} and assigned to representative.`
-        : `Saved ${cleanEmail} under ${brand.name}.`,
+        ? `Saved ${cleanEmail} and assigned to representative${verifiedSuffix}.`
+        : `Saved ${cleanEmail} under ${brand.name}${verifiedSuffix}.`,
     });
   } catch (error) {
     return apiErrorResponse(error, "POST /api/settings/email/mailboxes", "Failed to save brand email");
