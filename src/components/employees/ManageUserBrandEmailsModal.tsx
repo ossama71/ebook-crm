@@ -5,6 +5,7 @@ import { StaffUser } from "@/types/auth";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
+import { EMAIL_PROVIDER_PRESETS, getEmailProviderPreset } from "@/lib/emailProviders";
 import {
   X,
   Mail,
@@ -15,12 +16,29 @@ import {
   Check,
   Loader2,
   Send,
+  Plus,
+  Trash2,
 } from "lucide-react";
 
 interface ManageUserBrandEmailsModalProps {
   user: StaffUser | null;
   isOpen: boolean;
   onClose: () => void;
+}
+
+interface BrandMailboxOption {
+  id: string;
+  brandId: string;
+  email: string;
+  fromName: string;
+  providerType?: string;
+  useCustomSmtp: boolean;
+  smtpHost?: string | null;
+  smtpPort?: number | null;
+  smtpEncryption?: string | null;
+  smtpUsername?: string | null;
+  hasSmtpPassword?: boolean;
+  assignedUserId?: string | null;
 }
 
 interface PersonaFormRow {
@@ -31,7 +49,10 @@ interface PersonaFormRow {
   pseudonymName: string;
   pseudonymTitle: string;
   virtualPhoneDid: string;
+  selectedMailboxId: string;
+  isAddingNewEmail: boolean;
   brandEmail: string;
+  providerType: string;
   useCustomSmtp: boolean;
   smtpHost: string;
   smtpPort: number;
@@ -45,12 +66,14 @@ export function ManageUserBrandEmailsModal({
   isOpen,
   onClose,
 }: ManageUserBrandEmailsModalProps) {
-  const { brands, refreshEmployees } = useAuth();
+  const { brands, refreshEmployees, currentUser, refreshCurrentUser } = useAuth();
   const toast = useToast();
 
   const [rows, setRows] = useState<PersonaFormRow[]>([]);
+  const [brandMailboxes, setBrandMailboxes] = useState<BrandMailboxOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [savingBrandId, setSavingBrandId] = useState<string | null>(null);
+  const [removingBrandId, setRemovingBrandId] = useState<string | null>(null);
   const [testingBrandId, setTestingBrandId] = useState<string | null>(null);
   const [savedBrandId, setSavedBrandId] = useState<string | null>(null);
 
@@ -79,30 +102,40 @@ export function ManageUserBrandEmailsModal({
                   user.assignedBrandIds?.includes(b.id) || user.assignedBrandId === b.id
               );
 
+        const mailboxesList: BrandMailboxOption[] = data?.brandMailboxes || [];
+        setBrandMailboxes(mailboxesList);
+
         const personasList: any[] = data?.personas || [];
         const byBrand = new Map(personasList.map((p) => [p.brandId, p]));
 
         const built: PersonaFormRow[] = targetBrands.map((b: any) => {
           const existing = byBrand.get(b.id);
-          const slug = (existing?.pseudonymName || user.westernPersonaName || user.realFullName || "rep")
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, ".")
-            .replace(/^\.+|\.+$/g, "");
+          const matchedMailbox = mailboxesList.find(
+            (mb) =>
+              mb.brandId === b.id &&
+              (mb.assignedUserId === user.id ||
+                (existing?.brandEmail && mb.email.toLowerCase() === existing.brandEmail.toLowerCase()))
+          );
+          const resolvedEmail = matchedMailbox?.email || existing?.brandEmail || "";
           return {
             brandId: b.id,
             brandName: b.name,
             defaultDomain: b.defaultDomain || "agency.com",
             primaryColor: b.primaryColor || "#4f46e5",
-            pseudonymName: existing?.pseudonymName || user.westernPersonaName || "",
+            pseudonymName: existing?.pseudonymName || user.westernPersonaName || user.realFullName || "",
             pseudonymTitle: existing?.pseudonymTitle || user.westernPersonaTitle || "Senior Acquisitions Specialist",
             virtualPhoneDid: existing?.virtualPhoneDid || user.virtualPhoneDid || "",
-            brandEmail: existing?.brandEmail || `${slug}@${b.defaultDomain || "agency.com"}`,
-            useCustomSmtp: Boolean(existing?.useCustomSmtp),
-            smtpHost: existing?.smtpHost || "smtp.gmail.com",
-            smtpPort: existing?.smtpPort || 587,
-            smtpEncryption: existing?.smtpEncryption || "starttls",
-            smtpUsername: existing?.smtpUsername || existing?.brandEmail || "",
-            smtpPassword: existing?.hasSmtpPassword ? "••••••••" : "",
+            selectedMailboxId: matchedMailbox?.id || "",
+            isAddingNewEmail: false,
+            brandEmail: resolvedEmail,
+            providerType: matchedMailbox?.providerType || "google_workspace",
+            useCustomSmtp: Boolean(matchedMailbox?.useCustomSmtp ?? existing?.useCustomSmtp),
+            smtpHost: matchedMailbox?.smtpHost || existing?.smtpHost || "smtp.gmail.com",
+            smtpPort: matchedMailbox?.smtpPort || existing?.smtpPort || 587,
+            smtpEncryption: matchedMailbox?.smtpEncryption || existing?.smtpEncryption || "starttls",
+            smtpUsername: matchedMailbox?.smtpUsername || existing?.smtpUsername || resolvedEmail,
+            smtpPassword:
+              matchedMailbox?.hasSmtpPassword || existing?.hasSmtpPassword ? "••••••••" : "",
           };
         });
         setRows(built);
@@ -141,6 +174,7 @@ export function ManageUserBrandEmailsModal({
           pseudonymName: row.pseudonymName.trim(),
           pseudonymTitle: row.pseudonymTitle.trim() || "Senior Acquisitions Specialist",
           virtualPhoneDid: row.virtualPhoneDid.trim() || null,
+          mailboxId: !row.isAddingNewEmail && row.selectedMailboxId ? row.selectedMailboxId : undefined,
           brandEmail: row.brandEmail.trim() || null,
           useCustomSmtp: row.useCustomSmtp,
           smtpHost: row.smtpHost,
@@ -157,12 +191,69 @@ export function ManageUserBrandEmailsModal({
       }
       setSavedBrandId(row.brandId);
       setTimeout(() => setSavedBrandId(null), 2200);
-      toast.success(`Saved ${row.pseudonymName} (${row.brandEmail}) for ${row.brandName}`);
+      updateRow(row.brandId, {
+        isAddingNewEmail: false,
+        brandEmail: data.persona?.brandEmail || row.brandEmail,
+      });
+      toast.success(
+        row.brandEmail.trim()
+          ? `Assigned ${row.brandEmail.trim()} (${row.pseudonymName}) for ${row.brandName}`
+          : `Saved identity for ${row.brandName}`
+      );
       await refreshEmployees();
+      if (currentUser?.id === user.id) {
+        await refreshCurrentUser();
+      }
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Unable to save brand identity."));
     } finally {
       setSavingBrandId(null);
+    }
+  };
+
+  const handleRemoveBrandEmail = async (row: PersonaFormRow) => {
+    setRemovingBrandId(row.brandId);
+    try {
+      const res = await fetch("/api/personas", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetUserId: user.id,
+          brandId: row.brandId,
+          pseudonymName: row.pseudonymName.trim() || user.realFullName,
+          pseudonymTitle: row.pseudonymTitle.trim() || "Senior Acquisitions Specialist",
+          removeBrandEmail: true,
+        }),
+      });
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        toast.error(await extractApiErrorMessage(res, "Failed to remove brand email.", data));
+        return;
+      }
+      updateRow(row.brandId, {
+        selectedMailboxId: "",
+        isAddingNewEmail: false,
+        brandEmail: "",
+        useCustomSmtp: false,
+        smtpUsername: "",
+        smtpPassword: "",
+      });
+      setBrandMailboxes((prev) =>
+        prev.map((mb) =>
+          mb.brandId === row.brandId && mb.assignedUserId === user.id
+            ? { ...mb, assignedUserId: null }
+            : mb
+        )
+      );
+      toast.success(`Removed assigned email from ${user.realFullName} for ${row.brandName}`);
+      await refreshEmployees();
+      if (currentUser?.id === user.id) {
+        await refreshCurrentUser();
+      }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to remove brand email."));
+    } finally {
+      setRemovingBrandId(null);
     }
   };
 
@@ -237,7 +328,11 @@ export function ManageUserBrandEmailsModal({
               Assign at least one Brand to this rep first using the <strong>Brands</strong> button.
             </div>
           ) : (
-            rows.map((row) => (
+            rows.map((row) => {
+              const availableBrandMailboxes = brandMailboxes.filter(
+                (mb) => mb.brandId === row.brandId
+              );
+              return (
               <div key={row.brandId} className="p-4 rounded-2xl border border-slate-200 bg-white space-y-3 shadow-2xs">
                 <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
                   <div className="flex items-center gap-2">
@@ -253,25 +348,44 @@ export function ManageUserBrandEmailsModal({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={savingBrandId === row.brandId}
-                    onClick={() => handleSaveRow(row)}
-                    className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 cursor-pointer transition ${
-                      savedBrandId === row.brandId
-                        ? "bg-emerald-600 text-white"
-                        : "bg-slate-900 hover:bg-slate-800 text-white"
-                    }`}
-                  >
-                    {savingBrandId === row.brandId ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : savedBrandId === row.brandId ? (
-                      <Check className="w-3.5 h-3.5" />
-                    ) : (
-                      <Save className="w-3.5 h-3.5" />
+                  <div className="flex items-center gap-2">
+                    {row.brandEmail && (
+                      <button
+                        type="button"
+                        disabled={removingBrandId === row.brandId}
+                        onClick={() => handleRemoveBrandEmail(row)}
+                        className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs flex items-center gap-1 cursor-pointer transition"
+                        title="Remove assigned email from this rep"
+                      >
+                        {removingBrandId === row.brandId ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3 h-3" />
+                        )}
+                        <span>Remove Email</span>
+                      </button>
                     )}
-                    <span>{savedBrandId === row.brandId ? "Saved!" : "Save Identity"}</span>
-                  </button>
+
+                    <button
+                      type="button"
+                      disabled={savingBrandId === row.brandId}
+                      onClick={() => handleSaveRow(row)}
+                      className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 cursor-pointer transition ${
+                        savedBrandId === row.brandId
+                          ? "bg-emerald-600 text-white"
+                          : "bg-slate-900 hover:bg-slate-800 text-white"
+                      }`}
+                    >
+                      {savingBrandId === row.brandId ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : savedBrandId === row.brandId ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5" />
+                      )}
+                      <span>{savedBrandId === row.brandId ? "Saved!" : "Save & Assign"}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -298,17 +412,74 @@ export function ManageUserBrandEmailsModal({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center gap-1">
-                      <Mail className="w-3 h-3 text-emerald-600" />
-                      <span>Assigned Brand Email *</span>
-                    </label>
-                    <input
-                      type="email"
-                      value={row.brandEmail}
-                      onChange={(e) => updateRow(row.brandId, { brandEmail: e.target.value })}
-                      placeholder={`mark@${row.defaultDomain}`}
-                      className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-900"
-                    />
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                        <Mail className="w-3 h-3 text-emerald-600" />
+                        <span>Assigned Brand Email</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateRow(row.brandId, {
+                            isAddingNewEmail: !row.isAddingNewEmail,
+                            selectedMailboxId: "",
+                          })
+                        }
+                        className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{row.isAddingNewEmail ? "Pick Existing" : "Add New Email"}</span>
+                      </button>
+                    </div>
+
+                    {!row.isAddingNewEmail && availableBrandMailboxes.length > 0 ? (
+                      <select
+                        value={row.selectedMailboxId}
+                        onChange={(e) => {
+                          const mb = availableBrandMailboxes.find((m) => m.id === e.target.value);
+                          if (!mb) {
+                            updateRow(row.brandId, {
+                              selectedMailboxId: "",
+                              brandEmail: "",
+                              useCustomSmtp: false,
+                            });
+                          } else {
+                            updateRow(row.brandId, {
+                              selectedMailboxId: mb.id,
+                              brandEmail: mb.email,
+                              providerType: mb.providerType || "custom_smtp",
+                              useCustomSmtp: mb.useCustomSmtp,
+                              smtpHost: mb.smtpHost || "smtp.gmail.com",
+                              smtpPort: mb.smtpPort || 587,
+                              smtpEncryption: mb.smtpEncryption || "starttls",
+                              smtpUsername: mb.smtpUsername || mb.email,
+                              smtpPassword: mb.hasSmtpPassword ? "••••••••" : "",
+                            });
+                          }
+                        }}
+                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-900 cursor-pointer"
+                      >
+                        <option value="">-- No Brand Email Assigned --</option>
+                        {availableBrandMailboxes.map((mb) => (
+                          <option key={mb.id} value={mb.id}>
+                            {mb.email} {mb.assignedUserId === user.id ? "(Current)" : mb.assignedUserId ? "(Assigned)" : "(Available)"}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="email"
+                        value={row.brandEmail}
+                        onChange={(e) =>
+                          updateRow(row.brandId, {
+                            brandEmail: e.target.value,
+                            selectedMailboxId: "",
+                          })
+                        }
+                        placeholder={`rep@${row.defaultDomain}`}
+                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-900"
+                      />
+                    )}
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center gap-1">
@@ -343,78 +514,103 @@ export function ManageUserBrandEmailsModal({
                   </div>
 
                   {row.useCustomSmtp && (
-                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-1 items-end">
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">SMTP Host</label>
-                        <input
-                          type="text"
-                          value={row.smtpHost}
-                          onChange={(e) => updateRow(row.brandId, { smtpHost: e.target.value })}
-                          placeholder="smtp.gmail.com"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
-                        />
-                      </div>
+                    <div className="space-y-2 pt-1">
                       <div>
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Port</label>
-                        <input
-                          type="number"
-                          value={row.smtpPort}
-                          onChange={(e) => updateRow(row.brandId, { smtpPort: Number(e.target.value) })}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
-                        />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Encryption</label>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Mail Provider Preset</label>
                         <select
-                          value={row.smtpEncryption}
-                          onChange={(e) => updateRow(row.brandId, { smtpEncryption: e.target.value })}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+                          value={row.providerType}
+                          onChange={(e) => {
+                            const preset = getEmailProviderPreset(e.target.value);
+                            updateRow(row.brandId, {
+                              providerType: preset.id,
+                              smtpHost: preset.host,
+                              smtpPort: preset.port,
+                              smtpEncryption: preset.encryption,
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold cursor-pointer"
                         >
-                          <option value="starttls">STARTTLS (587)</option>
-                          <option value="ssl">SSL/TLS (465)</option>
-                          <option value="none">None (25)</option>
+                          {EMAIL_PROVIDER_PRESETS.map((preset) => (
+                            <option key={preset.id} value={preset.id}>
+                              {preset.name}
+                            </option>
+                          ))}
                         </select>
                       </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Mailbox Username</label>
-                        <input
-                          type="text"
-                          value={row.smtpUsername}
-                          onChange={(e) => updateRow(row.brandId, { smtpUsername: e.target.value })}
-                          placeholder={row.brandEmail}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
-                        />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Mailbox App Password</label>
-                        <input
-                          type="password"
-                          value={row.smtpPassword}
-                          onChange={(e) => updateRow(row.brandId, { smtpPassword: e.target.value })}
-                          placeholder="16-char App Password"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
-                        />
-                      </div>
-                      <div>
-                        <button
-                          type="button"
-                          disabled={testingBrandId === row.brandId}
-                          onClick={() => handleTestRowSmtp(row)}
-                          className="w-full py-1.5 px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          {testingBrandId === row.brandId ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Send className="w-3 h-3" />
-                          )}
-                          <span>Test</span>
-                        </button>
+                      <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">SMTP Host</label>
+                          <input
+                            type="text"
+                            value={row.smtpHost}
+                            onChange={(e) => updateRow(row.brandId, { smtpHost: e.target.value })}
+                            placeholder="smtp.gmail.com"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">Port</label>
+                          <input
+                            type="number"
+                            value={row.smtpPort}
+                            onChange={(e) => updateRow(row.brandId, { smtpPort: Number(e.target.value) })}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">Encryption</label>
+                          <select
+                            value={row.smtpEncryption}
+                            onChange={(e) => updateRow(row.brandId, { smtpEncryption: e.target.value })}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+                          >
+                            <option value="starttls">STARTTLS (587)</option>
+                            <option value="ssl">SSL/TLS (465)</option>
+                            <option value="none">None (25)</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">Mailbox Username</label>
+                          <input
+                            type="text"
+                            value={row.smtpUsername}
+                            onChange={(e) => updateRow(row.brandId, { smtpUsername: e.target.value })}
+                            placeholder={row.brandEmail}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">Mailbox App Password</label>
+                          <input
+                            type="password"
+                            value={row.smtpPassword}
+                            onChange={(e) => updateRow(row.brandId, { smtpPassword: e.target.value })}
+                            placeholder="16-char App Password"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <button
+                            type="button"
+                            disabled={testingBrandId === row.brandId}
+                            onClick={() => handleTestRowSmtp(row)}
+                            className="w-full py-1.5 px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            {testingBrandId === row.brandId ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Send className="w-3 h-3" />
+                            )}
+                            <span>Test</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>

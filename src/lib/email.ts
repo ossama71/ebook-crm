@@ -64,11 +64,33 @@ export async function getActiveEmailSettings(brandId?: string, senderUserId?: st
     });
   }
 
-  let personaAccount = null;
+  let personaAccount: any = null;
   if (senderUserId && brandId) {
     personaAccount = await prisma.brandPersona.findUnique({
       where: { userId_brandId: { userId: senderUserId, brandId } },
     });
+    const assignedMailbox = await prisma.brandMailbox
+      .findFirst({
+        where: { brandId, assignedUserId: senderUserId, isActive: true },
+      })
+      .catch(() => null);
+    if (assignedMailbox) {
+      personaAccount = {
+        ...(personaAccount || {}),
+        brandEmail: assignedMailbox.email || personaAccount?.brandEmail,
+        pseudonymName: personaAccount?.pseudonymName || assignedMailbox.fromName,
+        ...(assignedMailbox.useCustomSmtp
+          ? {
+              useCustomSmtp: true,
+              smtpHost: assignedMailbox.smtpHost,
+              smtpPort: assignedMailbox.smtpPort,
+              smtpEncryption: assignedMailbox.smtpEncryption,
+              smtpUsername: assignedMailbox.smtpUsername,
+              smtpPassword: assignedMailbox.smtpPassword,
+            }
+          : {}),
+      };
+    }
   }
 
   return { settings, brandAccount, personaAccount };

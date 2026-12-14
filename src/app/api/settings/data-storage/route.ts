@@ -129,6 +129,7 @@ export async function POST(req: NextRequest) {
         existingBrands,
         existingBrandConfigs,
         existingBrandEmailAccounts,
+        existingBrandMailboxes,
         existingChatSettings,
         existingEmailSettings,
         existingAiSettings,
@@ -137,6 +138,7 @@ export async function POST(req: NextRequest) {
         prisma.brand.findMany().catch(() => []),
         prisma.brandChatConfig.findMany().catch(() => []),
         prisma.brandEmailAccount.findMany().catch(() => []),
+        prisma.brandMailbox.findMany().catch(() => []),
         prisma.chatSettings.findUnique({ where: { id: "global-chat-settings" } }).catch(() => null),
         prisma.emailSettings.findUnique({ where: { id: "global-email-settings" } }).catch(() => null),
         prisma.aiSettings.findUnique({ where: { id: "global-ai-settings" } }).catch(() => null),
@@ -185,6 +187,12 @@ export async function POST(req: NextRequest) {
             const exists = await targetClient.brandEmailAccount.findUnique({ where: { id: acc.id } }).catch(() => null);
             if (!exists) {
               await targetClient.brandEmailAccount.create({ data: acc as any }).catch(() => {});
+            }
+          }
+          for (const mb of existingBrandMailboxes) {
+            const exists = await targetClient.brandMailbox.findUnique({ where: { id: mb.id } }).catch(() => null);
+            if (!exists) {
+              await targetClient.brandMailbox.create({ data: mb as any }).catch(() => {});
             }
           }
           for (const u of existingUsers) {

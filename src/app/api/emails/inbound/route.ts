@@ -71,25 +71,37 @@ export async function POST(request: NextRequest) {
         matchedBrandName = personaMatch.brand.name;
         matchedPersona = personaMatch.pseudonymName;
       } else {
-        const brandAccMatch = await prisma.brandEmailAccount.findFirst({
-          where: { OR: [{ fromEmail: recipientEmail }, { replyToEmail: recipientEmail }] },
-        });
-        if (brandAccMatch) {
-          matchedBrandId = brandAccMatch.brandId;
-          matchedBrandName = brandAccMatch.brandName;
-          matchedPersona = brandAccMatch.fromName;
+        const mailboxMatch = await prisma.brandMailbox
+          .findFirst({
+            where: { email: recipientEmail, isActive: true },
+            include: { brand: true },
+          })
+          .catch(() => null);
+        if (mailboxMatch) {
+          matchedBrandId = mailboxMatch.brandId;
+          matchedBrandName = mailboxMatch.brand?.name || mailboxMatch.brandName;
+          matchedPersona = mailboxMatch.fromName;
         } else {
-          const brandMatch = await prisma.brand.findFirst({
-            where: {
-              OR: [
-                { officialSupportEmail: recipientEmail },
-                { officialContractsEmail: recipientEmail },
-              ],
-            },
+          const brandAccMatch = await prisma.brandEmailAccount.findFirst({
+            where: { OR: [{ fromEmail: recipientEmail }, { replyToEmail: recipientEmail }] },
           });
-          if (brandMatch) {
-            matchedBrandId = brandMatch.id;
-            matchedBrandName = brandMatch.name;
+          if (brandAccMatch) {
+            matchedBrandId = brandAccMatch.brandId;
+            matchedBrandName = brandAccMatch.brandName;
+            matchedPersona = brandAccMatch.fromName;
+          } else {
+            const brandMatch = await prisma.brand.findFirst({
+              where: {
+                OR: [
+                  { officialSupportEmail: recipientEmail },
+                  { officialContractsEmail: recipientEmail },
+                ],
+              },
+            });
+            if (brandMatch) {
+              matchedBrandId = brandMatch.id;
+              matchedBrandName = brandMatch.name;
+            }
           }
         }
       }

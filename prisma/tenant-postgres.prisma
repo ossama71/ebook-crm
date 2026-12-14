@@ -97,6 +97,7 @@ model Brand {
   visitors                     LiveVisitor[]
   chatConfig                   BrandChatConfig?
   emailAccount                 BrandEmailAccount?
+  mailboxes                    BrandMailbox[]
 }
 
 // ----------------------------------------------------
@@ -566,6 +567,32 @@ model BrandEmailAccount {
   brand               Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
 
   @@index([brandId])
+}
+
+model BrandMailbox {
+  id             String   @id @default(cuid())
+  brandId        String
+  brandName      String
+  email          String
+  fromName       String
+  replyToEmail   String?
+  providerType   String   @default("custom_smtp")
+  useCustomSmtp  Boolean  @default(false)
+  smtpHost       String?
+  smtpPort       Int?
+  smtpEncryption String?  @default("starttls")
+  smtpUsername   String?
+  smtpPassword   String?
+  assignedUserId String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  brand          Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@unique([brandId, email])
+  @@index([brandId])
+  @@index([assignedUserId])
 }
 
 model DbEmailTemplate {

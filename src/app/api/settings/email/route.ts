@@ -95,11 +95,45 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const [existingMailboxes, approvedStaff] = await Promise.all([
+      prisma.brandMailbox
+        .findMany({
+          orderBy: [{ brandName: "asc" }, { createdAt: "asc" }],
+        })
+        .catch(() => []),
+      prisma.user
+        .findMany({
+          where: { isActive: true, approvalStatus: "approved" },
+          select: {
+            id: true,
+            realFullName: true,
+            role: true,
+            assignedBrandId: true,
+            assignedBrandIds: true,
+            westernPersonaName: true,
+          },
+          orderBy: { realFullName: "asc" },
+        })
+        .catch(() => []),
+    ]);
+
     return NextResponse.json({
       success: true,
       settings: maskEmailSettings(settings),
       brands,
       brandAccounts: accountMap,
+      mailboxes: existingMailboxes.map(maskBrandEmailAccount),
+      staff: approvedStaff.map((s) => ({
+        ...s,
+        assignedBrandIds: (() => {
+          try {
+            const p = s.assignedBrandIds ? JSON.parse(s.assignedBrandIds) : [];
+            return Array.isArray(p) ? p : [];
+          } catch {
+            return [];
+          }
+        })(),
+      })),
     });
   } catch (error) {
     return apiErrorResponse(error, "API settings/email/route.ts", "Failed to load email settings");

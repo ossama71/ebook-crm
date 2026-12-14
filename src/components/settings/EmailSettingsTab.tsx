@@ -3,31 +3,27 @@
 import React, { useState, useEffect } from "react";
 import { useToast } from "@/context/ToastContext";
 import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
+import { EMAIL_PROVIDER_PRESETS, getEmailProviderPreset } from "@/lib/emailProviders";
 import {
   Mail,
   Server,
   ShieldCheck,
   Send,
   CheckCircle2,
-  AlertCircle,
   Loader2,
   Eye,
   EyeOff,
   Copy,
   Check,
-  RotateCcw,
   Sparkles,
-  Zap,
   Globe,
   Sliders,
   Terminal,
-  Clock,
-  Shield,
   Building2,
-  ChevronRight,
-  ExternalLink,
-  Layers,
-  HelpCircle,
+  Plus,
+  Trash2,
+  UserCheck,
+  Pencil,
 } from "lucide-react";
 import { ToggleSwitch } from "@/components/common/ToggleSwitch";
 
@@ -86,58 +82,33 @@ interface SmtpDiagnosticStep {
   timestamp: string;
 }
 
-const PROVIDER_PRESETS = [
-  {
-    id: "google_workspace",
-    name: "Google Workspace / Gmail",
-    host: "smtp.gmail.com",
-    port: 587,
-    encryption: "starttls",
-    badge: "Recommended",
-    badgeColor: "bg-indigo-50 text-indigo-700 border-indigo-200",
-    desc: "Use your Google Workspace or Gmail with a 16-character App Password.",
-  },
-  {
-    id: "office365",
-    name: "Microsoft 365 / Outlook",
-    host: "smtp.office365.com",
-    port: 587,
-    encryption: "starttls",
-    badge: "Enterprise",
-    badgeColor: "bg-sky-50 text-sky-700 border-sky-200",
-    desc: "Connect your organization's Microsoft 365 exchange mail server.",
-  },
-  {
-    id: "amazon_ses",
-    name: "Amazon SES",
-    host: "email-smtp.us-east-1.amazonaws.com",
-    port: 587,
-    encryption: "starttls",
-    badge: "High Volume",
-    badgeColor: "bg-amber-50 text-amber-700 border-amber-200",
-    desc: "Ultra-low cost high-deliverability sending for scaling sales teams.",
-  },
-  {
-    id: "zoho",
-    name: "Zoho Mail",
-    host: "smtp.zoho.com",
-    port: 465,
-    encryption: "ssl",
-    badge: "Business",
-    badgeColor: "bg-emerald-50 text-emerald-700 border-emerald-200",
-    desc: "Direct integration with Zoho domain-based mailboxes.",
-  },
-  {
-    id: "custom_smtp",
-    name: "Custom SMTP Server",
-    host: "mail.yourbrand.com",
-    port: 587,
-    encryption: "starttls",
-    badge: "cPanel / Private",
-    badgeColor: "bg-slate-100 text-slate-700 border-slate-200",
-    desc: "Connect private servers, Postfix, Exim, or custom hosting.",
-  },
-];
+interface BrandMailboxItem {
+  id: string;
+  brandId: string;
+  brandName: string;
+  email: string;
+  fromName: string;
+  replyToEmail?: string | null;
+  providerType: string;
+  useCustomSmtp: boolean;
+  smtpHost?: string | null;
+  smtpPort?: number | null;
+  smtpEncryption?: string | null;
+  smtpUsername?: string | null;
+  smtpPassword?: string | null;
+  hasSmtpPassword?: boolean;
+  assignedUserId?: string | null;
+  isActive: boolean;
+}
+
+interface StaffSummary {
+  id: string;
+  realFullName: string;
+  role: string;
+  assignedBrandId?: string | null;
+  assignedBrandIds: string[];
+  westernPersonaName?: string | null;
+}
 
 export function EmailSettingsTab() {
   const [loading, setLoading] = useState(true);
@@ -164,6 +135,8 @@ export function EmailSettingsTab() {
 
   const [brands, setBrands] = useState<BrandItem[]>([]);
   const [brandAccounts, setBrandAccounts] = useState<Record<string, BrandEmailAccount>>({});
+  const [mailboxes, setMailboxes] = useState<BrandMailboxItem[]>([]);
+  const [staff, setStaff] = useState<StaffSummary[]>([]);
   const [showPassword, setShowPassword] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
@@ -177,6 +150,11 @@ export function EmailSettingsTab() {
 
   // Brand SMTP Override Modal State
   const [editingBrandAccount, setEditingBrandAccount] = useState<BrandEmailAccount | null>(null);
+
+  // Add / Edit Brand Email Modal State
+  const [editingMailbox, setEditingMailbox] = useState<Partial<BrandMailboxItem> & { brandId: string; brandName: string } | null>(null);
+  const [savingMailbox, setSavingMailbox] = useState(false);
+  const [assigningMailboxId, setAssigningMailboxId] = useState<string | null>(null);
   const toast = useToast();
 
   // Fetch Settings
@@ -192,6 +170,8 @@ export function EmailSettingsTab() {
         setSettings(data.settings);
         setBrands(data.brands || []);
         setBrandAccounts(data.brandAccounts || {});
+        setMailboxes(data.mailboxes || []);
+        setStaff(data.staff || []);
         if (data.brands?.length > 0) {
           setTestBrandId(data.brands[0].id);
         }
@@ -330,7 +310,8 @@ export function EmailSettingsTab() {
     }
   };
 
-  const applyPreset = (preset: (typeof PROVIDER_PRESETS)[0]) => {
+  const applyPresetById = (providerId: string) => {
+    const preset = getEmailProviderPreset(providerId);
     setSettings(prev => ({
       ...prev,
       providerType: preset.id,
@@ -338,6 +319,94 @@ export function EmailSettingsTab() {
       smtpPort: preset.port,
       smtpEncryption: preset.encryption,
     }));
+  };
+
+  const handleSaveMailbox = async () => {
+    if (!editingMailbox || !editingMailbox.email?.trim()) {
+      toast.error("Please enter a valid brand email address.");
+      return;
+    }
+    try {
+      setSavingMailbox(true);
+      const res = await fetch("/api/settings/email/mailboxes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editingMailbox),
+      });
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        toast.error(await extractApiErrorMessage(res, "Failed to save brand email.", data));
+        return;
+      }
+      const savedMb: BrandMailboxItem = data.mailbox;
+      setMailboxes(prev => {
+        const filtered = prev.filter(m => m.id !== savedMb.id);
+        return [...filtered.map(m =>
+          savedMb.assignedUserId && m.brandId === savedMb.brandId && m.assignedUserId === savedMb.assignedUserId
+            ? { ...m, assignedUserId: null }
+            : m
+        ), savedMb];
+      });
+      setEditingMailbox(null);
+      setToastMessage(`✓ ${data.message || "Brand email saved!"}`);
+      setTimeout(() => setToastMessage(null), 3500);
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to save brand email."));
+    } finally {
+      setSavingMailbox(false);
+    }
+  };
+
+  const handleAssignMailbox = async (mailbox: BrandMailboxItem, assignedUserId: string) => {
+    try {
+      setAssigningMailboxId(mailbox.id);
+      const nextUserId = assignedUserId.trim() || null;
+      const res = await fetch("/api/settings/email/mailboxes", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mailboxId: mailbox.id,
+          assignedUserId: nextUserId,
+        }),
+      });
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        toast.error(await extractApiErrorMessage(res, "Failed to update assignment.", data));
+        return;
+      }
+      const updatedMb: BrandMailboxItem = data.mailbox;
+      setMailboxes(prev =>
+        prev.map(m => {
+          if (m.id === updatedMb.id) return updatedMb;
+          if (nextUserId && m.brandId === updatedMb.brandId && m.assignedUserId === nextUserId) {
+            return { ...m, assignedUserId: null };
+          }
+          return m;
+        })
+      );
+      toast.success(data.message || "Updated email assignment.");
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to assign brand email."));
+    } finally {
+      setAssigningMailboxId(null);
+    }
+  };
+
+  const handleDeleteMailbox = async (mailbox: BrandMailboxItem) => {
+    try {
+      const res = await fetch(`/api/settings/email/mailboxes?id=${encodeURIComponent(mailbox.id)}`, {
+        method: "DELETE",
+      });
+      const data = await safeParseResponseJson(res);
+      if (!res.ok || !data?.success) {
+        toast.error(await extractApiErrorMessage(res, "Failed to delete brand email.", data));
+        return;
+      }
+      setMailboxes(prev => prev.filter(m => m.id !== mailbox.id));
+      toast.success(`Removed ${mailbox.email}`);
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to remove brand email."));
+    }
   };
 
   const copyInboundWebhook = () => {
@@ -395,126 +464,37 @@ export function EmailSettingsTab() {
         </div>
       )}
 
-      {/* 1b. Guided 5-Step Email Connection Checklist */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-            Step-by-Step Email Setup Checklist
-          </h3>
-          {!(settings.smtpHost && settings.smtpUsername && settings.smtpPassword) ? (
-            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800">
-              Action Needed: Enter Global SMTP Credentials Below
-            </span>
-          ) : (
-            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800">
-              SMTP Ready for Outbound Delivery
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-[11px]">
-          {[
-            {
-              step: "Step 1",
-              title: "Connect SMTP",
-              done: Boolean(settings.smtpHost && settings.smtpUsername && settings.smtpPassword),
-              desc: "Enter provider Host, Username & Password below",
-            },
-            {
-              step: "Step 2",
-              title: "Configure Brands",
-              done: brands.length > 0 && brands.every((b) => Boolean(brandAccounts[b.id]?.fromEmail)),
-              desc: "Set each Brand's From Email or Custom SMTP",
-            },
-            {
-              step: "Step 3",
-              title: "Run Live Test",
-              done: testSuccess === true,
-              desc: "Click Test Connection to verify handshake",
-            },
-            {
-              step: "Step 4",
-              title: "Rep Brand Emails",
-              done: true,
-              desc: "Team Management -> Brand Emails (or My Brand Personas)",
-            },
-            {
-              step: "Step 5",
-              title: "Inbound Replies",
-              done: Boolean(settings.inboundWebhookSecret),
-              desc: "Forward replies to /api/emails/inbound webhook",
-            },
-          ].map((s) => (
-            <div
-              key={s.step}
-              className={`p-2.5 rounded-xl border ${
-                s.done
-                  ? "bg-emerald-50/50 border-emerald-200"
-                  : "bg-slate-50 border-slate-200"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1 font-bold text-slate-900">
-                <span>{s.step}: {s.title}</span>
-                {s.done && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
-              </div>
-              <p className="text-[10px] text-slate-600 mt-1 leading-snug">{s.desc}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* 2. Provider Presets */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs space-y-3">
-        <div className="flex items-center justify-between">
+      {/* 2. Global Outbound SMTP Mail Server Card with Provider Dropdown */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-amber-500" />
+            <Server className="w-4 h-4 text-indigo-600" />
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-              1-Click Mail Provider Presets
+              Outbound SMTP Server Credentials
             </h3>
+          </div>
+
+          <div className="sm:w-80">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+              Mail Provider Preset
+            </label>
+            <select
+              value={settings.providerType}
+              onChange={(e) => applyPresetById(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-slate-50 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+            >
+              {EMAIL_PROVIDER_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.name} ({preset.host}:{preset.port})
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-1">
-          {PROVIDER_PRESETS.map(preset => {
-            const isSelected = settings.providerType === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => applyPreset(preset)}
-                className={`p-3 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between space-y-2 ${
-                  isSelected
-                    ? "border-indigo-600 bg-indigo-50/40 ring-2 ring-indigo-500/20"
-                    : "border-slate-200 bg-slate-50/50 hover:bg-white hover:border-slate-300"
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-bold text-slate-900 truncate">{preset.name}</span>
-                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${preset.badgeColor}`}>
-                      {preset.badge}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-1 line-clamp-2 leading-tight">{preset.desc}</p>
-                </div>
-                <div className="text-[10px] font-mono text-slate-400 flex items-center justify-between pt-1 border-t border-slate-200/50">
-                  <span>{preset.host}</span>
-                  <span className="font-bold text-slate-600">:{preset.port}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 3. Global Outbound SMTP Mail Server Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs space-y-4">
-        <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
-          <Server className="w-4 h-4 text-indigo-600" />
-          <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-            Outbound SMTP Server Credentials
-          </h3>
-        </div>
+        <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2">
+          {getEmailProviderPreset(settings.providerType).hint}
+        </p>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
@@ -744,90 +724,195 @@ export function EmailSettingsTab() {
         )}
       </div>
 
-      {/* 5. Brands Sending Identities & Domains Table */}
+      {/* 5. Brands Sending Identities, Mailboxes & Rep Assignment */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs space-y-4">
         <div className="flex items-center justify-between pb-2 border-b border-slate-100">
           <div className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-indigo-600" />
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-              Brands Sending Identities &amp; SPF/DKIM Authentication
-            </h3>
+            <div>
+              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                Brand Emails &amp; Rep Assignments
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Add email addresses per brand and assign them to team members. Assigned emails automatically reflect in each rep&apos;s account.
+              </p>
+            </div>
           </div>
         </div>
 
-        <div className="divide-y divide-slate-100">
+        <div className="space-y-4">
           {brands.map(brand => {
             const acc = brandAccounts[brand.id];
             const fromEmail = acc?.fromEmail || brand.officialSupportEmail || `publishing@${brand.defaultDomain}`;
             const fromName = acc?.fromName || `${brand.name} Acquisitions`;
             const useCustom = Boolean(acc?.useCustomSmtp);
+            const brandMailboxes = mailboxes.filter(m => m.brandId === brand.id);
+            const eligibleStaff = staff.filter(
+              s =>
+                s.role === "owner" ||
+                s.assignedBrandId === brand.id ||
+                s.assignedBrandIds.includes(brand.id)
+            );
 
             return (
-              <div key={brand.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className="w-9 h-9 rounded-xl flex items-center justify-center font-bold text-white text-xs shrink-0 shadow-2xs"
-                    style={{ backgroundColor: brand.primaryColor || "#4f46e5" }}
-                  >
-                    {brand.name.slice(0, 2).toUpperCase()}
+              <div key={brand.id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/40 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-9 h-9 rounded-xl flex items-center justify-center font-bold text-white text-xs shrink-0 shadow-2xs"
+                      style={{ backgroundColor: brand.primaryColor || "#4f46e5" }}
+                    >
+                      {brand.name.slice(0, 2).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-bold text-slate-900">{brand.name}</span>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 font-semibold">
+                          {brand.defaultDomain}
+                        </span>
+                        {useCustom ? (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700">
+                            Brand Custom SMTP
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">
+                            Inherits Global SMTP
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Default Brand Relay: <strong>{fromName}</strong> &lt;{fromEmail}&gt;
+                      </div>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-slate-900">{brand.name}</span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
-                        {brand.defaultDomain}
-                      </span>
-                      {useCustom ? (
-                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700">
-                          Custom SMTP Server
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-500">
-                          Inherits Global SMTP
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
-                      <span>Sender: <strong>{fromName}</strong> &lt;{fromEmail}&gt;</span>
-                      <span className="text-slate-300">•</span>
-                      <span className="text-emerald-600 font-bold flex items-center gap-1">
-                        <Check className="w-3 h-3 text-emerald-600" />
-                        SPF Verified
-                      </span>
-                      <span className="text-emerald-600 font-bold flex items-center gap-1">
-                        <Check className="w-3 h-3 text-emerald-600" />
-                        DKIM 2048-bit Signed
-                      </span>
-                    </div>
+
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingMailbox({
+                          brandId: brand.id,
+                          brandName: brand.name,
+                          email: "",
+                          fromName: `${brand.name} Representative`,
+                          replyToEmail: "",
+                          providerType: settings.providerType || "google_workspace",
+                          useCustomSmtp: false,
+                          smtpHost: settings.smtpHost || "smtp.gmail.com",
+                          smtpPort: settings.smtpPort || 587,
+                          smtpEncryption: settings.smtpEncryption || "starttls",
+                          smtpUsername: "",
+                          smtpPassword: "",
+                          assignedUserId: "",
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Add Brand Email</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingBrandAccount(
+                          acc || {
+                            id: `acc-${brand.id}`,
+                            brandId: brand.id,
+                            brandName: brand.name,
+                            fromEmail,
+                            fromName,
+                            replyToEmail: fromEmail,
+                            useCustomSmtp: false,
+                            spfRecord: "v=spf1 include:_spf.google.com ~all",
+                            dkimRecord: "k=rsa; p=MIGfMA0GCSqGSIb3...",
+                            isSpfVerified: true,
+                            isDkimVerified: true,
+                          }
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                    >
+                      <Sliders className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Brand Relay</span>
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setEditingBrandAccount(
-                        acc || {
-                          id: `acc-${brand.id}`,
-                          brandId: brand.id,
-                          brandName: brand.name,
-                          fromEmail,
-                          fromName,
-                          replyToEmail: fromEmail,
-                          useCustomSmtp: false,
-                          spfRecord: "v=spf1 include:_spf.google.com ~all",
-                          dkimRecord: "k=rsa; p=MIGfMA0GCSqGSIb3...",
-                          isSpfVerified: true,
-                          isDkimVerified: true,
-                        }
-                      )
-                    }
-                    className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
-                  >
-                    <Sliders className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Configure Brand Mail</span>
-                  </button>
-                </div>
+                {/* Individual Brand Email Mailboxes & Rep Assignments */}
+                {brandMailboxes.length === 0 ? (
+                  <div className="p-3 rounded-xl border border-dashed border-slate-200 bg-white text-[11px] text-slate-500">
+                    No individual brand email IDs added yet for <strong>{brand.name}</strong>. Click <strong>Add Brand Email</strong> to create emails and assign them to reps.
+                  </div>
+                ) : (
+                  <div className="space-y-2 pt-1">
+                    {brandMailboxes.map(mb => (
+                      <div
+                        key={mb.id}
+                        className="p-3 rounded-xl bg-white border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Mail className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                            <span className="text-xs font-bold text-slate-900 font-mono">{mb.email}</span>
+                            <span className="text-[11px] text-slate-500">({mb.fromName})</span>
+                            {mb.useCustomSmtp ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                Dedicated SMTP ({mb.smtpHost})
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                                Brand / Global SMTP
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap shrink-0">
+                          <div className="flex items-center gap-1.5">
+                            <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <select
+                              value={mb.assignedUserId || ""}
+                              disabled={assigningMailboxId === mb.id}
+                              onChange={(e) => handleAssignMailbox(mb, e.target.value)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                            >
+                              <option value="">Unassigned (Available)</option>
+                              {eligibleStaff.map(member => (
+                                <option key={member.id} value={member.id}>
+                                  {member.realFullName} ({member.role === "owner" ? "Owner" : member.role.replace("_", " ")})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingMailbox({
+                                ...mb,
+                                smtpPassword: mb.hasSmtpPassword ? "••••••••" : "",
+                              })
+                            }
+                            title="Edit Brand Email"
+                            className="p-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMailbox(mb)}
+                            title="Delete Brand Email"
+                            className="p-1.5 rounded-lg border border-rose-200 bg-rose-50/50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1031,6 +1116,193 @@ export function EmailSettingsTab() {
                 className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-xs cursor-pointer"
               >
                 Save Brand Account
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Brand Email Modal */}
+      {editingMailbox && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-lg w-full p-5 space-y-4 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">
+                {editingMailbox.id ? "Edit Brand Email" : `Add Brand Email — ${editingMailbox.brandName}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingMailbox(null)}
+                className="text-slate-400 hover:text-slate-600 text-lg cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Brand Email Address <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="email"
+                    value={editingMailbox.email || ""}
+                    onChange={e => setEditingMailbox({ ...editingMailbox, email: e.target.value })}
+                    placeholder="rep@yourbrand.com"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Sender Display Name</label>
+                  <input
+                    type="text"
+                    value={editingMailbox.fromName || ""}
+                    onChange={e => setEditingMailbox({ ...editingMailbox, fromName: e.target.value })}
+                    placeholder="e.g. Daniel Craig"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Reply-To Email (Optional)</label>
+                  <input
+                    type="email"
+                    value={editingMailbox.replyToEmail || ""}
+                    onChange={e => setEditingMailbox({ ...editingMailbox, replyToEmail: e.target.value })}
+                    placeholder="Same as Brand Email"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Assign to Representative</label>
+                  <select
+                    value={editingMailbox.assignedUserId || ""}
+                    onChange={e => setEditingMailbox({ ...editingMailbox, assignedUserId: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800 cursor-pointer"
+                  >
+                    <option value="">Unassigned (Keep in Brand Pool)</option>
+                    {staff
+                      .filter(
+                        s =>
+                          s.role === "owner" ||
+                          s.assignedBrandId === editingMailbox.brandId ||
+                          s.assignedBrandIds.includes(editingMailbox.brandId)
+                      )
+                      .map(member => (
+                        <option key={member.id} value={member.id}>
+                          {member.realFullName} ({member.role === "owner" ? "Owner" : member.role.replace("_", " ")})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+                <div>
+                  <span className="font-bold text-slate-900 block">Dedicated Mailbox SMTP Credentials</span>
+                  <span className="text-[11px] text-slate-500">
+                    Leave off to send using the Brand Relay or Global SMTP credentials.
+                  </span>
+                </div>
+                <ToggleSwitch
+                  checked={Boolean(editingMailbox.useCustomSmtp)}
+                  onChange={val => setEditingMailbox({ ...editingMailbox, useCustomSmtp: val })}
+                />
+              </div>
+
+              {editingMailbox.useCustomSmtp && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Mail Provider Preset</label>
+                    <select
+                      value={editingMailbox.providerType || "custom_smtp"}
+                      onChange={e => {
+                        const preset = getEmailProviderPreset(e.target.value);
+                        setEditingMailbox({
+                          ...editingMailbox,
+                          providerType: preset.id,
+                          smtpHost: preset.host,
+                          smtpPort: preset.port,
+                          smtpEncryption: preset.encryption,
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 font-semibold"
+                    >
+                      {EMAIL_PROVIDER_PRESETS.map(preset => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="col-span-2">
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">SMTP Host</label>
+                      <input
+                        type="text"
+                        value={editingMailbox.smtpHost || ""}
+                        onChange={e => setEditingMailbox({ ...editingMailbox, smtpHost: e.target.value })}
+                        placeholder="smtp.gmail.com"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">Port</label>
+                      <input
+                        type="number"
+                        value={editingMailbox.smtpPort || 587}
+                        onChange={e => setEditingMailbox({ ...editingMailbox, smtpPort: Number(e.target.value) })}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">SMTP Username</label>
+                      <input
+                        type="text"
+                        value={editingMailbox.smtpUsername || ""}
+                        onChange={e => setEditingMailbox({ ...editingMailbox, smtpUsername: e.target.value })}
+                        placeholder={editingMailbox.email || "mailbox@brand.com"}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">SMTP / App Password</label>
+                      <input
+                        type="password"
+                        value={editingMailbox.smtpPassword || ""}
+                        onChange={e => setEditingMailbox({ ...editingMailbox, smtpPassword: e.target.value })}
+                        placeholder="••••••••"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingMailbox(null)}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingMailbox}
+                onClick={handleSaveMailbox}
+                className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
+              >
+                {savingMailbox && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{savingMailbox ? "Saving..." : "Save Brand Email"}</span>
               </button>
             </div>
           </div>

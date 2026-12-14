@@ -5,17 +5,14 @@ import { useAuth } from "@/context/AuthContext";
 import { BrandInfo } from "@/types/auth";
 import {
   UserCheck,
-  Building2,
   Phone,
   Mail,
   Check,
   Save,
   ShieldCheck,
   AlertCircle,
-  Sparkles,
-  CheckCircle2,
   Lock,
-  Globe,
+  Server,
 } from "lucide-react";
 
 export function MyBrandPersonasTab() {
@@ -36,12 +33,8 @@ export function MyBrandPersonasTab() {
         pseudonymName: string;
         pseudonymTitle: string;
         virtualPhoneDid: string;
-        brandEmail: string;
+        assignedBrandEmail: string;
         useCustomSmtp: boolean;
-        smtpHost: string;
-        smtpPort: number;
-        smtpUsername: string;
-        smtpPassword: string;
       }
     >
   >({});
@@ -50,7 +43,7 @@ export function MyBrandPersonasTab() {
   const [savedSuccessId, setSavedSuccessId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Initialize form data from existing personas
+  // Initialize form data from existing personas (emails & SMTP reflect Owner assignment)
   useEffect(() => {
     if (currentUser) {
       const initial: Record<
@@ -59,12 +52,8 @@ export function MyBrandPersonasTab() {
           pseudonymName: string;
           pseudonymTitle: string;
           virtualPhoneDid: string;
-          brandEmail: string;
+          assignedBrandEmail: string;
           useCustomSmtp: boolean;
-          smtpHost: string;
-          smtpPort: number;
-          smtpUsername: string;
-          smtpPassword: string;
         }
       > = {};
 
@@ -74,12 +63,8 @@ export function MyBrandPersonasTab() {
           pseudonymName: existing?.pseudonymName || currentUser.westernPersonaName || "",
           pseudonymTitle: existing?.pseudonymTitle || currentUser.westernPersonaTitle || "Senior Acquisitions Editor",
           virtualPhoneDid: existing?.virtualPhoneDid || currentUser.virtualPhoneDid || "",
-          brandEmail: existing?.brandEmail || currentUser.brandEmail || `contact@${brand.defaultDomain}`,
+          assignedBrandEmail: existing?.brandEmail || "",
           useCustomSmtp: Boolean(existing?.useCustomSmtp),
-          smtpHost: existing?.smtpHost || "smtp.gmail.com",
-          smtpPort: existing?.smtpPort || 587,
-          smtpUsername: existing?.smtpUsername || existing?.brandEmail || "",
-          smtpPassword: existing?.smtpPassword ? "••••••••" : "",
         };
       });
 
@@ -89,17 +74,8 @@ export function MyBrandPersonasTab() {
 
   const handleChange = (
     brandId: string,
-    field:
-      | "pseudonymName"
-      | "pseudonymTitle"
-      | "virtualPhoneDid"
-      | "brandEmail"
-      | "useCustomSmtp"
-      | "smtpHost"
-      | "smtpPort"
-      | "smtpUsername"
-      | "smtpPassword",
-    value: string | boolean | number
+    field: "pseudonymName" | "pseudonymTitle" | "virtualPhoneDid",
+    value: string
   ) => {
     setFormData(prev => ({
       ...prev,
@@ -108,12 +84,8 @@ export function MyBrandPersonasTab() {
           pseudonymName: "",
           pseudonymTitle: "",
           virtualPhoneDid: "",
-          brandEmail: "",
+          assignedBrandEmail: "",
           useCustomSmtp: false,
-          smtpHost: "smtp.gmail.com",
-          smtpPort: 587,
-          smtpUsername: "",
-          smtpPassword: "",
         }),
         [field]: value,
       },
@@ -134,12 +106,6 @@ export function MyBrandPersonasTab() {
       pseudonymName: data.pseudonymName.trim(),
       pseudonymTitle: data.pseudonymTitle.trim() || "Senior Publishing Specialist",
       virtualPhoneDid: data.virtualPhoneDid.trim() || undefined,
-      brandEmail: data.brandEmail.trim() || undefined,
-      useCustomSmtp: data.useCustomSmtp,
-      smtpHost: data.smtpHost.trim() || undefined,
-      smtpPort: Number(data.smtpPort) || 587,
-      smtpUsername: data.smtpUsername.trim() || undefined,
-      smtpPassword: data.smtpPassword || undefined,
     });
 
     setSavingBrandId(null);
@@ -204,7 +170,8 @@ export function MyBrandPersonasTab() {
               pseudonymName: "",
               pseudonymTitle: "",
               virtualPhoneDid: "",
-              brandEmail: "",
+              assignedBrandEmail: "",
+              useCustomSmtp: false,
             };
             const isSaving = savingBrandId === brand.id;
             const isSaved = savedSuccessId === brand.id;
@@ -284,63 +251,45 @@ export function MyBrandPersonasTab() {
 
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center justify-between">
-                        <span>Brand Representative Email</span>
-                        <span className="text-[10px] text-slate-400 font-normal">Customer Facing</span>
+                        <span>Assigned Brand Email</span>
+                        <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5" />
+                          Owner Assigned
+                        </span>
                       </label>
-                      <div className="relative">
-                        <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                        <input
-                          type="email"
-                          value={data.brandEmail}
-                          onChange={e => handleChange(brand.id, "brandEmail", e.target.value)}
-                          placeholder={`name@${brand.defaultDomain}`}
-                          className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
-                        />
+                      <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          {data.assignedBrandEmail ? (
+                            <span className="font-mono font-semibold text-slate-900 truncate">
+                              {data.assignedBrandEmail}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 italic">
+                              No brand email assigned yet
+                            </span>
+                          )}
+                        </div>
                       </div>
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        {isOwner
+                          ? "Manage and assign brand email IDs in Email Infrastructure or Team Management -> Brand Emails."
+                          : "Assigned by your Company Owner. Contact your owner if this email needs to be updated."}
+                      </p>
                     </div>
 
-                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                      <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(data.useCustomSmtp)}
-                          onChange={e => handleChange(brand.id, "useCustomSmtp", e.target.checked)}
-                        />
-                        <span>Dedicated Mailbox SMTP Login</span>
-                      </label>
-                      {data.useCustomSmtp && (
-                        <div className="space-y-1.5 pt-1">
-                          <div className="grid grid-cols-3 gap-1.5">
-                            <input
-                              type="text"
-                              value={data.smtpHost || ""}
-                              onChange={e => handleChange(brand.id, "smtpHost", e.target.value)}
-                              placeholder="smtp.gmail.com"
-                              className="col-span-2 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono"
-                            />
-                            <input
-                              type="number"
-                              value={data.smtpPort || 587}
-                              onChange={e => handleChange(brand.id, "smtpPort", Number(e.target.value))}
-                              className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono"
-                            />
-                          </div>
-                          <input
-                            type="text"
-                            value={data.smtpUsername || ""}
-                            onChange={e => handleChange(brand.id, "smtpUsername", e.target.value)}
-                            placeholder="Mailbox username / email"
-                            className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono"
-                          />
-                          <input
-                            type="password"
-                            value={data.smtpPassword || ""}
-                            onChange={e => handleChange(brand.id, "smtpPassword", e.target.value)}
-                            placeholder="App Password"
-                            className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono"
-                          />
-                        </div>
-                      )}
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-2 text-slate-700 font-semibold">
+                        <Server className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <span>
+                          {data.useCustomSmtp
+                            ? "Dedicated Mailbox SMTP Active"
+                            : "Using Brand / Agency SMTP Relay"}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600">
+                        {data.assignedBrandEmail ? "Ready" : "Pending"}
+                      </span>
                     </div>
                   </div>
                 </div>

@@ -453,6 +453,11 @@ export default function EmployeesPage() {
                               >
                                 <span className="font-bold text-slate-800">{p.pseudonymName}</span>
                                 <span className="text-[10px] text-slate-400">({p.brand?.name || "Brand"})</span>
+                                {p.brandEmail && (
+                                  <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">
+                                    {p.brandEmail}
+                                  </span>
+                                )}
                                 {p.virtualPhoneDid && (
                                    <span className="text-[9px] text-slate-400 font-mono ml-auto">
                                     {p.virtualPhoneDid}

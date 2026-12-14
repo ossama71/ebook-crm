@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, invalidateSessionUserCache } from "@/lib/auth";
 import { safeParseStringArray } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -68,9 +68,24 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const brandMailboxes =
+      sessionUser.role === "owner" && allowedBrands.length > 0
+        ? await prisma.brandMailbox
+            .findMany({
+              where: { brandId: { in: allowedBrands.map((b) => b.id) } },
+              orderBy: [{ brandName: "asc" }, { createdAt: "asc" }],
+            })
+            .catch(() => [])
+        : [];
+
     return NextResponse.json({
       success: true,
       allowedBrands,
+      brandMailboxes: brandMailboxes.map((mb) => ({
+        ...mb,
+        smtpPassword: mb.smtpPassword ? "••••••••" : null,
+        hasSmtpPassword: Boolean(mb.smtpPassword),
+      })),
       personas: dbUser.brandPersonas.map((p) => ({
         ...p,
         smtpPassword: p.smtpPassword ? "••••••••" : null,
@@ -97,6 +112,8 @@ export async function POST(req: NextRequest) {
       pseudonymTitle,
       virtualPhoneDid,
       brandEmail,
+      mailboxId,
+      removeBrandEmail,
       useCustomSmtp,
       smtpHost,
       smtpPort,
@@ -108,15 +125,16 @@ export async function POST(req: NextRequest) {
 
     const effectiveUserId =
       targetUserId && targetUserId !== sessionUser.id ? targetUserId : sessionUser.id;
+    const isOwnerActor = sessionUser.role === "owner";
 
-    if (effectiveUserId !== sessionUser.id && sessionUser.role !== "owner") {
+    if (effectiveUserId !== sessionUser.id && !isOwnerActor) {
       return NextResponse.json(
         { success: false, error: "Only agency owners can assign personas/emails for other reps." },
         { status: 403 }
       );
     }
 
-    if (!brandId || !pseudonymName?.trim() || !pseudonymTitle?.trim()) {
+    if (!brandId || (!removeBrandEmail && (!pseudonymName?.trim() || !pseudonymTitle?.trim()))) {
       return NextResponse.json(
         { success: false, error: "Brand, pseudonym name, and corporate title are required." },
         { status: 400 }
@@ -126,6 +144,14 @@ export async function POST(req: NextRequest) {
     const dbUser = await prisma.user.findUnique({ where: { id: effectiveUserId } });
     if (!dbUser) {
       return NextResponse.json({ success: false, error: "User not found" }, { status: 404 });
+    }
+
+    const targetBrand = await prisma.brand.findUnique({
+      where: { id: String(brandId) },
+      select: { id: true, name: true },
+    });
+    if (!targetBrand) {
+      return NextResponse.json({ success: false, error: "Brand not found" }, { status: 404 });
     }
 
     if (dbUser.role !== "owner") {
@@ -141,18 +167,180 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const smtpData: Record<string, any> = {};
-    if (typeof useCustomSmtp === "boolean") {
-      smtpData.useCustomSmtp = useCustomSmtp;
-      smtpData.smtpHost = useCustomSmtp ? smtpHost?.trim() || null : null;
-      smtpData.smtpPort = useCustomSmtp && smtpPort ? Number(smtpPort) : null;
-      smtpData.smtpEncryption = useCustomSmtp ? smtpEncryption || "starttls" : "starttls";
-      smtpData.smtpUsername = useCustomSmtp ? smtpUsername?.trim() || null : null;
-      if (useCustomSmtp && smtpPassword && !/^•+$/.test(String(smtpPassword))) {
-        smtpData.smtpPassword = String(smtpPassword).trim();
-      } else if (!useCustomSmtp) {
-        smtpData.smtpPassword = null;
+    const existingPersona = await prisma.brandPersona.findUnique({
+      where: { userId_brandId: { userId: dbUser.id, brandId } },
+    });
+
+    const tenantId = sessionUser.tenantId || "omni-tenant-01";
+
+    // Only Company Owners may assign, change, or remove Brand Emails & SMTP credentials
+    if (!isOwnerActor) {
+      const safePseudonym = pseudonymName.trim();
+      const safeTitle = pseudonymTitle.trim();
+      const persona = await prisma.brandPersona.upsert({
+        where: { userId_brandId: { userId: dbUser.id, brandId } },
+        update: {
+          pseudonymName: safePseudonym,
+          pseudonymTitle: safeTitle,
+          virtualPhoneDid: virtualPhoneDid?.trim() || null,
+          isDefault: Boolean(isDefault),
+        },
+        create: {
+          userId: dbUser.id,
+          brandId,
+          pseudonymName: safePseudonym,
+          pseudonymTitle: safeTitle,
+          virtualPhoneDid: virtualPhoneDid?.trim() || null,
+          brandEmail: existingPersona?.brandEmail || null,
+          isDefault: Boolean(isDefault),
+        },
+        include: {
+          brand: { select: { id: true, name: true, primaryColor: true, defaultDomain: true } },
+        },
+      });
+      invalidateSessionUserCache(tenantId, dbUser.id);
+      return NextResponse.json({
+        success: true,
+        persona: {
+          ...persona,
+          smtpPassword: persona.smtpPassword ? "••••••••" : null,
+          hasSmtpPassword: Boolean(persona.smtpPassword),
+        },
+      });
+    }
+
+    // Owner Action: Remove/Unassign brand email from this rep
+    if (removeBrandEmail) {
+      await prisma.brandMailbox
+        .updateMany({
+          where: { brandId, assignedUserId: dbUser.id },
+          data: { assignedUserId: null },
+        })
+        .catch(() => {});
+
+      const cleared = existingPersona
+        ? await prisma.brandPersona.update({
+            where: { id: existingPersona.id },
+            data: {
+              brandEmail: null,
+              useCustomSmtp: false,
+              smtpHost: null,
+              smtpPort: null,
+              smtpEncryption: "starttls",
+              smtpUsername: null,
+              smtpPassword: null,
+            },
+            include: {
+              brand: { select: { id: true, name: true, primaryColor: true, defaultDomain: true } },
+            },
+          })
+        : null;
+
+      invalidateSessionUserCache(tenantId, dbUser.id);
+      return NextResponse.json({
+        success: true,
+        removedEmail: true,
+        persona: cleared
+          ? { ...cleared, smtpPassword: null, hasSmtpPassword: false }
+          : null,
+      });
+    }
+
+    // Owner Action: Resolve email & SMTP from selected BrandMailbox OR inline fields (auto-saved to BrandMailbox pool)
+    let resolvedEmail: string | null = brandEmail?.trim().toLowerCase() || null;
+    let resolvedSmtp = {
+      useCustomSmtp: typeof useCustomSmtp === "boolean" ? useCustomSmtp : existingPersona?.useCustomSmtp || false,
+      smtpHost: existingPersona?.smtpHost || null,
+      smtpPort: existingPersona?.smtpPort || null,
+      smtpEncryption: existingPersona?.smtpEncryption || "starttls",
+      smtpUsername: existingPersona?.smtpUsername || null,
+      smtpPassword: existingPersona?.smtpPassword || null,
+    };
+
+    if (mailboxId) {
+      const selectedMailbox = await prisma.brandMailbox.findUnique({
+        where: { id: String(mailboxId) },
+      });
+      if (!selectedMailbox || selectedMailbox.brandId !== brandId) {
+        return NextResponse.json(
+          { success: false, error: "Selected brand email does not belong to this brand." },
+          { status: 400 }
+        );
       }
+      await prisma.brandMailbox.updateMany({
+        where: { brandId, assignedUserId: dbUser.id, id: { not: selectedMailbox.id } },
+        data: { assignedUserId: null },
+      });
+      await prisma.brandMailbox.update({
+        where: { id: selectedMailbox.id },
+        data: { assignedUserId: dbUser.id },
+      });
+      resolvedEmail = selectedMailbox.email;
+      resolvedSmtp = {
+        useCustomSmtp: selectedMailbox.useCustomSmtp,
+        smtpHost: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpHost : null,
+        smtpPort: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpPort : null,
+        smtpEncryption: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpEncryption || "starttls" : "starttls",
+        smtpUsername: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpUsername : null,
+        smtpPassword: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpPassword : null,
+      };
+    } else if (resolvedEmail) {
+      if (typeof useCustomSmtp === "boolean") {
+        resolvedSmtp.useCustomSmtp = useCustomSmtp;
+        resolvedSmtp.smtpHost = useCustomSmtp ? smtpHost?.trim() || null : null;
+        resolvedSmtp.smtpPort = useCustomSmtp && smtpPort ? Number(smtpPort) : null;
+        resolvedSmtp.smtpEncryption = useCustomSmtp ? smtpEncryption || "starttls" : "starttls";
+        resolvedSmtp.smtpUsername = useCustomSmtp ? smtpUsername?.trim() || null : null;
+        if (useCustomSmtp && smtpPassword && !/^•+$/.test(String(smtpPassword))) {
+          resolvedSmtp.smtpPassword = String(smtpPassword).trim();
+        } else if (!useCustomSmtp) {
+          resolvedSmtp.smtpPassword = null;
+        }
+      }
+
+      const mb = await prisma.brandMailbox.upsert({
+        where: { brandId_email: { brandId, email: resolvedEmail } },
+        update: {
+          fromName: pseudonymName.trim(),
+          assignedUserId: dbUser.id,
+          useCustomSmtp: resolvedSmtp.useCustomSmtp,
+          smtpHost: resolvedSmtp.smtpHost,
+          smtpPort: resolvedSmtp.smtpPort,
+          smtpEncryption: resolvedSmtp.smtpEncryption,
+          smtpUsername: resolvedSmtp.smtpUsername,
+          ...(resolvedSmtp.smtpPassword ? { smtpPassword: resolvedSmtp.smtpPassword } : {}),
+        },
+        create: {
+          brandId,
+          brandName: targetBrand.name,
+          email: resolvedEmail,
+          fromName: pseudonymName.trim(),
+          replyToEmail: resolvedEmail,
+          assignedUserId: dbUser.id,
+          useCustomSmtp: resolvedSmtp.useCustomSmtp,
+          smtpHost: resolvedSmtp.smtpHost,
+          smtpPort: resolvedSmtp.smtpPort,
+          smtpEncryption: resolvedSmtp.smtpEncryption,
+          smtpUsername: resolvedSmtp.smtpUsername,
+          smtpPassword: resolvedSmtp.smtpPassword,
+        },
+      });
+      await prisma.brandMailbox.updateMany({
+        where: { brandId, assignedUserId: dbUser.id, id: { not: mb.id } },
+        data: { assignedUserId: null },
+      });
+    } else {
+      await prisma.brandMailbox
+        .updateMany({
+          where: { brandId, assignedUserId: dbUser.id },
+          data: { assignedUserId: null },
+        })
+        .catch(() => {});
+      resolvedSmtp.useCustomSmtp = false;
+      resolvedSmtp.smtpHost = null;
+      resolvedSmtp.smtpPort = null;
+      resolvedSmtp.smtpUsername = null;
+      resolvedSmtp.smtpPassword = null;
     }
 
     const persona = await prisma.brandPersona.upsert({
@@ -166,9 +354,14 @@ export async function POST(req: NextRequest) {
         pseudonymName: pseudonymName.trim(),
         pseudonymTitle: pseudonymTitle.trim(),
         virtualPhoneDid: virtualPhoneDid?.trim() || null,
-        brandEmail: brandEmail?.trim().toLowerCase() || null,
+        brandEmail: resolvedEmail,
         isDefault: Boolean(isDefault),
-        ...smtpData,
+        useCustomSmtp: resolvedSmtp.useCustomSmtp,
+        smtpHost: resolvedSmtp.smtpHost,
+        smtpPort: resolvedSmtp.smtpPort,
+        smtpEncryption: resolvedSmtp.smtpEncryption,
+        smtpUsername: resolvedSmtp.smtpUsername,
+        smtpPassword: resolvedSmtp.smtpPassword,
       },
       create: {
         userId: dbUser.id,
@@ -176,17 +369,14 @@ export async function POST(req: NextRequest) {
         pseudonymName: pseudonymName.trim(),
         pseudonymTitle: pseudonymTitle.trim(),
         virtualPhoneDid: virtualPhoneDid?.trim() || null,
-        brandEmail: brandEmail?.trim().toLowerCase() || null,
+        brandEmail: resolvedEmail,
         isDefault: Boolean(isDefault),
-        useCustomSmtp: Boolean(useCustomSmtp),
-        smtpHost: useCustomSmtp ? smtpHost?.trim() || null : null,
-        smtpPort: useCustomSmtp && smtpPort ? Number(smtpPort) : null,
-        smtpEncryption: smtpEncryption || "starttls",
-        smtpUsername: useCustomSmtp ? smtpUsername?.trim() || null : null,
-        smtpPassword:
-          useCustomSmtp && smtpPassword && !/^•+$/.test(String(smtpPassword))
-            ? String(smtpPassword).trim()
-            : null,
+        useCustomSmtp: resolvedSmtp.useCustomSmtp,
+        smtpHost: resolvedSmtp.smtpHost,
+        smtpPort: resolvedSmtp.smtpPort,
+        smtpEncryption: resolvedSmtp.smtpEncryption,
+        smtpUsername: resolvedSmtp.smtpUsername,
+        smtpPassword: resolvedSmtp.smtpPassword,
       },
       include: {
         brand: {
@@ -195,11 +385,14 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    invalidateSessionUserCache(tenantId, dbUser.id);
+
     return NextResponse.json({
       success: true,
       persona: {
         ...persona,
         smtpPassword: persona.smtpPassword ? "••••••••" : null,
+        hasSmtpPassword: Boolean(persona.smtpPassword),
       },
     });
   } catch (error) {
