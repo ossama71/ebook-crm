@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
 import { EMAIL_PROVIDER_PRESETS, getEmailProviderPreset } from "@/lib/emailProviders";
@@ -162,6 +163,7 @@ export function EmailSettingsTab() {
   const [sendMailboxVerificationEmail, setSendMailboxVerificationEmail] = useState(false);
   const [savingMailbox, setSavingMailbox] = useState(false);
   const [assigningMailboxId, setAssigningMailboxId] = useState<string | null>(null);
+  const { refreshCurrentUser, refreshEmployees } = useAuth();
   const toast = useToast();
 
   // Fetch Settings
@@ -413,6 +415,8 @@ export function EmailSettingsTab() {
       setSendMailboxVerificationEmail(false);
       setToastMessage(`✓ ${data.message || "Brand email saved!"}`);
       setTimeout(() => setToastMessage(null), 4000);
+      refreshCurrentUser().catch(() => {});
+      refreshEmployees().catch(() => {});
     } catch (err) {
       const msg = getFriendlyErrorMessage(err, "Unable to save brand email.");
       setMailboxModalError(msg);
@@ -450,6 +454,8 @@ export function EmailSettingsTab() {
         })
       );
       toast.success(data.message || "Updated email assignment.");
+      refreshCurrentUser().catch(() => {});
+      refreshEmployees().catch(() => {});
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Unable to assign brand email."));
     } finally {
@@ -469,6 +475,8 @@ export function EmailSettingsTab() {
       }
       setMailboxes(prev => prev.filter(m => m.id !== mailbox.id));
       toast.success(`Removed ${mailbox.email}`);
+      refreshCurrentUser().catch(() => {});
+      refreshEmployees().catch(() => {});
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Unable to remove brand email."));
     }

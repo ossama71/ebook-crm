@@ -273,7 +273,7 @@ export function MyBrandPersonasTab() {
                       </div>
                       <p className="text-[10px] text-slate-400 mt-1">
                         {isOwner
-                          ? "Manage and assign brand email IDs in Email Infrastructure or Team Management -> Brand Emails."
+                          ? "Manage and assign brand email IDs in Settings → Email Infrastructure."
                           : "Assigned by your Company Owner. Contact your owner if this email needs to be updated."}
                       </p>
                     </div>

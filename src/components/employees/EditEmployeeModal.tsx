@@ -5,7 +5,6 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser, UserRole } from "@/types/auth";
 import { getFriendlyErrorMessage } from "@/lib/clientError";
-import { getRealDisplayEmail, isSyntheticLoginEmail } from "@/utils/repDisplay";
 import {
   X,
   UserCog,
@@ -39,7 +38,6 @@ export function EditEmployeeModal({
 
   const [role, setRole] = useState<UserRole>("sales_rep");
   const [realFullName, setRealFullName] = useState("");
-  const [loginEmail, setLoginEmail] = useState("");
   const [assignedBrandIds, setAssignedBrandIds] = useState<string[]>([]);
   const [primaryBrandId, setPrimaryBrandId] = useState<string>("");
   const [depositTarget, setDepositTarget] = useState<string>("0");
@@ -56,7 +54,6 @@ export function EditEmployeeModal({
       const uRole = user.role === "unassigned" ? "sales_rep" : (user.role as UserRole);
       setRole(uRole);
       setRealFullName(user.realFullName || "");
-      setLoginEmail(getRealDisplayEmail(user));
 
       // Only retain brand IDs that actually exist in the current database
       const validExistingIds = (user.assignedBrandIds || []).filter(id =>
@@ -126,7 +123,6 @@ export function EditEmployeeModal({
       return;
     }
 
-    const cleanEmailInput = loginEmail.trim().toLowerCase();
     // Only enforce brand assignment for non-owners when brands exist
     if (!isOwner && brands.length > 0 && assignedBrandIds.length === 0) {
       setBrandError("Please assign at least one active brand.");
@@ -140,13 +136,8 @@ export function EditEmployeeModal({
       const targetVal =
         !isMarketer && depositTarget !== "" && parsedDeposit > 0 ? parsedDeposit : null;
 
-      const shouldUpdateLoginEmail =
-        cleanEmailInput && !isSyntheticLoginEmail(cleanEmailInput) ? cleanEmailInput : undefined;
-
       const result = await editStaffMember(user.id, {
         realFullName: realFullName.trim(),
-        loginEmail: shouldUpdateLoginEmail,
-        brandEmail: cleanEmailInput || undefined,
         role,
         assignedBrandIds: isOwner ? [] : assignedBrandIds,
         primaryBrandId: isOwner ? undefined : primaryBrandId || undefined,
@@ -193,33 +184,18 @@ export function EditEmployeeModal({
         {/* Form Body */}
         <form onSubmit={handleSave} className="p-6 space-y-4 overflow-y-auto flex-1">
           {/* 1. Account Details */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Real Full Name
-              </label>
-              <input
-                type="text"
-                required
-                value={realFullName}
-                onChange={e => setRealFullName(e.target.value)}
-                placeholder="e.g. John Doe"
-                className="w-full py-2 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Contact Email <span className="font-normal text-slate-400">(optional)</span>
-              </label>
-              <input
-                type="email"
-                value={loginEmail}
-                onChange={e => setLoginEmail(e.target.value)}
-                placeholder="staff@company.com (optional)"
-                className="w-full py-2 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition font-mono"
-              />
-            </div>
+          <div>
+            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+              Real Full Name
+            </label>
+            <input
+              type="text"
+              required
+              value={realFullName}
+              onChange={e => setRealFullName(e.target.value)}
+              placeholder="e.g. John Doe"
+              className="w-full py-2 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
+            />
           </div>
 
           {/* 2. Role Selector */}

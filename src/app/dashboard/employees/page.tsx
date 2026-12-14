@@ -4,13 +4,10 @@ import React, { useState, useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { StaffUser, UserRole } from "@/types/auth";
-import { formatStaffSubtitle, getRealDisplayEmail } from "@/utils/repDisplay";
 import { ApproveStaffModal } from "@/components/employees/ApproveStaffModal";
 import { ManageMemberBrandsModal } from "@/components/employees/ManageMemberBrandsModal";
 import { EditEmployeeModal } from "@/components/employees/EditEmployeeModal";
-import { SellerPersonaModal } from "@/components/employees/SellerPersonaModal";
 import { ReassignStaffLeadsModal } from "@/components/employees/ReassignStaffLeadsModal";
-import { ManageUserBrandEmailsModal } from "@/components/employees/ManageUserBrandEmailsModal";
 import {
   Users,
   Shield,
@@ -66,12 +63,6 @@ export default function EmployeesPage() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [selectedMemberToEdit, setSelectedMemberToEdit] = useState<StaffUser | null>(null);
 
-  const [isPersonaModalOpen, setIsPersonaModalOpen] = useState(false);
-  const [selectedMemberForPersona, setSelectedMemberForPersona] = useState<StaffUser | null>(null);
-
-  const [isBrandEmailsModalOpen, setIsBrandEmailsModalOpen] = useState(false);
-  const [selectedMemberForBrandEmails, setSelectedMemberForBrandEmails] = useState<StaffUser | null>(null);
-
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [selectedMemberToDelete, setSelectedMemberToDelete] = useState<StaffUser | null>(null);
   const [isDeletingMember, setIsDeletingMember] = useState(false);
@@ -104,11 +95,9 @@ export default function EmployeesPage() {
   // Filter current list
   const filteredUsers = currentList.filter(user => {
     const query = searchQuery.toLowerCase();
-    const realEmail = getRealDisplayEmail(user).toLowerCase();
     const matchesSearch =
       user.realFullName.toLowerCase().includes(query) ||
       (user.username && user.username.toLowerCase().includes(query)) ||
-      (realEmail && realEmail.includes(query)) ||
       (user.westernPersonaName && user.westernPersonaName.toLowerCase().includes(query)) ||
       (user.brandPersonas && user.brandPersonas.some(p => p.pseudonymName.toLowerCase().includes(query)));
 
@@ -134,11 +123,6 @@ export default function EmployeesPage() {
   const openEditModal = (member: StaffUser) => {
     setSelectedMemberToEdit(member);
     setIsEditModalOpen(true);
-  };
-
-  const openPersonaModal = (member: StaffUser) => {
-    setSelectedMemberForPersona(member);
-    setIsPersonaModalOpen(true);
   };
 
   const openDeleteModal = (member: StaffUser) => {
@@ -305,7 +289,7 @@ export default function EmployeesPage() {
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Search staff, email, persona..."
+              placeholder="Search staff, username, persona..."
               className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
             />
           </div>
@@ -404,9 +388,9 @@ export default function EmployeesPage() {
                             <span className="font-bold text-slate-900 block truncate">
                               {user.realFullName}
                             </span>
-                            {formatStaffSubtitle(user) && (
+                            {user.username && (
                               <span className="text-[11px] text-slate-400 font-mono block truncate">
-                                {formatStaffSubtitle(user)}
+                                @{user.username}
                               </span>
                             )}
                           </div>
@@ -453,11 +437,6 @@ export default function EmployeesPage() {
                               >
                                 <span className="font-bold text-slate-800">{p.pseudonymName}</span>
                                 <span className="text-[10px] text-slate-400">({p.brand?.name || "Brand"})</span>
-                                {p.brandEmail && (
-                                  <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">
-                                    {p.brandEmail}
-                                  </span>
-                                )}
                                 {p.virtualPhoneDid && (
                                    <span className="text-[9px] text-slate-400 font-mono ml-auto">
                                     {p.virtualPhoneDid}
@@ -585,19 +564,6 @@ export default function EmployeesPage() {
 
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setSelectedMemberForBrandEmails(user);
-                                  setIsBrandEmailsModalOpen(true);
-                                }}
-                                className="px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold transition cursor-pointer flex items-center gap-1"
-                                title="Assign Pseudonym, Brand Email & Mailbox SMTP per brand"
-                              >
-                                <UserCheck className="w-3 h-3 text-indigo-600" />
-                                <span>Brand Emails</span>
-                              </button>
-
-                              <button
-                                type="button"
                                 onClick={() => openEditModal(user)}
                                 className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer flex items-center gap-1"
                                 title="Edit Role & Permissions"
@@ -663,28 +629,6 @@ export default function EmployeesPage() {
           onDeleteRequest={u => {
             setIsEditModalOpen(false);
             openDeleteModal(u);
-          }}
-        />
-      )}
-
-      {selectedMemberForPersona && (
-        <SellerPersonaModal
-          user={selectedMemberForPersona}
-          isOpen={isPersonaModalOpen}
-          onClose={() => {
-            setIsPersonaModalOpen(false);
-            setSelectedMemberForPersona(null);
-          }}
-        />
-      )}
-
-      {selectedMemberForBrandEmails && (
-        <ManageUserBrandEmailsModal
-          user={selectedMemberForBrandEmails}
-          isOpen={isBrandEmailsModalOpen}
-          onClose={() => {
-            setIsBrandEmailsModalOpen(false);
-            setSelectedMemberForBrandEmails(null);
           }}
         />
       )}

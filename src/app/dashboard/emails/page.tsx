@@ -161,7 +161,7 @@ function getStageBadgeStyle(stage?: string): string {
 }
 
 export default function EmailsPage() {
-  const { currentUser, users, brands, getPersonaForBrand } = useAuth();
+  const { currentUser, users, brands, getPersonaForBrand, refreshCurrentUser } = useAuth();
   const { on } = useRealtime();
   const toast = useToast();
 
@@ -328,6 +328,7 @@ export default function EmailsPage() {
   );
 
   useEffect(() => {
+    refreshCurrentUser().catch(() => {});
     setLeads(getStoredNegotiationLeads());
     loadLeadsFromApi();
     fetch("/api/emails/templates")
@@ -365,7 +366,7 @@ export default function EmailsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedFolder, selectedBrand, listFilter, searchQuery, sortOrder]);
 
-  // Available brands for composer
+  // Available brands for composer (strictly restricted to brands with an assigned email for the current user)
   const availableComposeBrands = useMemo(() => {
     if (!brands.length) return [];
     if (currentUser?.role === "owner") return brands;
@@ -376,19 +377,33 @@ export default function EmailsPage() {
     return filtered.length > 0 ? filtered : brands;
   }, [brands, currentUser]);
 
+  const assignedComposeBrands = useMemo(() => {
+    return availableComposeBrands.filter((b) => {
+      const bp = getPersonaForBrand(b.id);
+      return Boolean(bp?.brandEmail && bp.brandEmail.trim());
+    });
+  }, [availableComposeBrands, getPersonaForBrand]);
+
   useEffect(() => {
-    if (!composeBrandId && availableComposeBrands.length > 0) {
-      setComposeBrandId(currentUser?.assignedBrandId || availableComposeBrands[0].id);
+    if (assignedComposeBrands.length === 0) {
+      if (composeBrandId) setComposeBrandId("");
+      return;
     }
-  }, [composeBrandId, availableComposeBrands, currentUser?.assignedBrandId]);
+    if (!composeBrandId || !assignedComposeBrands.some((b) => b.id === composeBrandId)) {
+      const preferred =
+        assignedComposeBrands.find((b) => b.id === currentUser?.assignedBrandId) ||
+        assignedComposeBrands[0];
+      setComposeBrandId(preferred.id);
+    }
+  }, [composeBrandId, assignedComposeBrands, currentUser?.assignedBrandId]);
 
   const activeComposeBrand = useMemo(() => {
     return (
-      availableComposeBrands.find((b) => b.id === composeBrandId) ||
-      availableComposeBrands[0] ||
+      assignedComposeBrands.find((b) => b.id === composeBrandId) ||
+      assignedComposeBrands[0] ||
       null
     );
-  }, [availableComposeBrands, composeBrandId]);
+  }, [assignedComposeBrands, composeBrandId]);
 
   const activeComposePersona = useMemo(() => {
     if (!activeComposeBrand) return null;
@@ -493,10 +508,11 @@ export default function EmailsPage() {
 
   // Helper: Open Compose pre-filled directly from any Lead Card
   const openComposeForLead = (lead: NegotiationLead) => {
+    refreshCurrentUser().catch(() => {});
     const targetBrand =
-      brands.find((b) => b.id === lead.brandId) ||
-      brands.find((b) => b.name.toLowerCase() === lead.brandName.toLowerCase()) ||
-      availableComposeBrands[0];
+      assignedComposeBrands.find((b) => b.id === lead.brandId) ||
+      assignedComposeBrands.find((b) => b.name.toLowerCase() === lead.brandName.toLowerCase()) ||
+      assignedComposeBrands[0];
 
     const bookTitle = lead.books?.[0]?.title || `${lead.genre || "Publishing"} Manuscript`;
     setComposeDraftThreadId(null);
@@ -826,6 +842,12 @@ export default function EmailsPage() {
   const handleSendInlineReply = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!stripHtml(replyText) || !activeThread || isSendingReply) return;
+    if (!activeReplyPersona?.brandEmail) {
+      toast.error(
+        `No email address is assigned to your account for ${activeThread.brandName}. Assign one in Settings → Email Infrastructure.`
+      );
+      return;
+    }
     const recipientTo =
       replyMode === "forward" ? replyForwardTo.trim() : activeThread.authorEmail;
     if (!recipientTo || !recipientTo.includes("@")) {
@@ -916,6 +938,12 @@ export default function EmailsPage() {
   // Send New Compose / Update Draft / Schedule Later
   const handleSendCompose = async (e: React.FormEvent, isDraft = false) => {
     e.preventDefault();
+    if (!isDraft && (!activeComposeBrand || !activeComposePersona?.brandEmail)) {
+      toast.error(
+        "No email address is assigned to your account yet. Assign one in Settings → Email Infrastructure."
+      );
+      return;
+    }
     if (!composeTo.trim() || (!isDraft && !composeSubject.trim()) || (!isDraft && !stripHtml(composeBody)) || isSendingCompose) {
       return;
     }
@@ -1055,6 +1083,7 @@ export default function EmailsPage() {
           <button
             type="button"
             onClick={() => {
+              refreshCurrentUser().catch(() => {});
               setComposeDraftThreadId(null);
               setComposeLeadId(null);
               setComposeTo("");
@@ -1912,7 +1941,9 @@ export default function EmailsPage() {
                             </span>
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
                               From: {activeReplyPersona?.pseudonymName || currentPersona}
-                              {activeReplyPersona?.brandEmail ? ` <${activeReplyPersona.brandEmail}>` : ` (${activeThread.brandName})`}
+                              {activeReplyPersona?.brandEmail
+                                ? ` <${activeReplyPersona.brandEmail}>`
+                                : ` — No email assigned for ${activeThread.brandName}`}
                             </span>
                           </div>
 
@@ -2153,20 +2184,45 @@ export default function EmailsPage() {
                   <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 flex-wrap">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="w-12 font-bold text-slate-500 text-right">From</span>
-                      <select
-                        value={activeComposeBrand?.id || ""}
-                        onChange={(e) => setComposeBrandId(e.target.value)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-800"
-                      >
-                        {availableComposeBrands.map((b) => {
-                          const bp = getPersonaForBrand(b.id);
-                          return (
-                            <option key={b.id} value={b.id}>
-                              {b.name} — {bp?.pseudonymName || currentPersona} ({bp?.brandEmail || `contact@${b.defaultDomain}`})
-                            </option>
-                          );
-                        })}
-                      </select>
+                      {assignedComposeBrands.length > 0 ? (
+                        <select
+                          value={activeComposeBrand?.id || ""}
+                          onChange={(e) => setComposeBrandId(e.target.value)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-800"
+                        >
+                          {assignedComposeBrands.map((b) => {
+                            const bp = getPersonaForBrand(b.id);
+                            return (
+                              <option key={b.id} value={b.id}>
+                                {b.name} — {bp?.pseudonymName || currentPersona} ({bp?.brandEmail})
+                              </option>
+                            );
+                          })}
+                        </select>
+                      ) : (
+                        <>
+                          <select
+                            value=""
+                            disabled
+                            className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 font-semibold text-amber-900 cursor-not-allowed"
+                          >
+                            <option value="">No email assigned to your account</option>
+                          </select>
+                          <span className="text-[11px] font-semibold text-amber-700">
+                            {currentUser?.role === "owner" ? (
+                              <>
+                                Assign an email to your account in{" "}
+                                <Link href="/dashboard/settings" className="underline font-bold">
+                                  Settings &rarr; Email Infrastructure
+                                </Link>
+                                .
+                              </>
+                            ) : (
+                              "Ask your Company Owner to assign a brand email to your account."
+                            )}
+                          </span>
+                        </>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
