@@ -250,7 +250,7 @@ export async function POST(
       });
     }
 
-    if (promoteToFollowups) {
+    if (promoteToFollowups && sessionUser.role !== "marketer") {
       await prisma.lead.update({
         where: { id: lead.id },
         data: {

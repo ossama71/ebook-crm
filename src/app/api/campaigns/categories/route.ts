@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { getAllowedBrandIds } from "@/lib/accessControl";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { apiErrorResponse } from "@/lib/apiError";
 
@@ -11,6 +12,21 @@ export async function GET() {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
 
+    const allowedBrands = await getAllowedBrandIds(sessionUser);
+    const leadScopeFilter: any =
+      allowedBrands === null
+        ? {}
+        : sessionUser.role === "sales_lead"
+        ? { OR: [{ brandId: { in: allowedBrands } }, { brandId: null }] }
+        : sessionUser.role === "marketer"
+        ? {
+            AND: [
+              { OR: [{ brandId: { in: allowedBrands } }, { brandId: null }] },
+              { OR: [{ closerId: sessionUser.id }, { closerId: null }] },
+            ],
+          }
+        : { closerId: sessionUser.id, brandId: { in: allowedBrands } };
+
     const categories = await prisma.campaignCategory.findMany({
       orderBy: { createdAt: "asc" },
       include: {
@@ -19,6 +35,7 @@ export async function GET() {
             leads: {
               where: {
                 pipelineStage: { in: ["Campaigns", "Newly Claimed"] },
+                ...leadScopeFilter,
               },
             },
           },
@@ -30,6 +47,7 @@ export async function GET() {
       where: {
         pipelineStage: { in: ["Campaigns", "Newly Claimed"] },
         campaignCategoryId: null,
+        ...leadScopeFilter,
       },
     });
 

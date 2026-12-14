@@ -76,6 +76,13 @@ function stripHtml(html: string): string {
     .trim();
 }
 
+function stripTrackingPixels(html: string): string {
+  if (!html) return "";
+  return html
+    .replace(/<img[^>]+src=["'][^"']*\/api\/(?:emails\/track|campaigns\/track\/open)[^"']*["'][^>]*>/gi, "")
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "");
+}
+
 interface EmailAttachment {
   name: string;
   size: string;
@@ -125,6 +132,7 @@ interface EmailMessage {
   status: string;
   openCount: number;
   scheduledFor?: string | null;
+  scheduledMetaJson?: string | null;
   attachmentsJson?: string | null;
   sentAt: string;
 }
@@ -385,10 +393,7 @@ export default function EmailsPage() {
   }, [availableComposeBrands, getPersonaForBrand]);
 
   useEffect(() => {
-    if (assignedComposeBrands.length === 0) {
-      if (composeBrandId) setComposeBrandId("");
-      return;
-    }
+    if (assignedComposeBrands.length === 0) return;
     if (!composeBrandId || !assignedComposeBrands.some((b) => b.id === composeBrandId)) {
       const preferred =
         assignedComposeBrands.find((b) => b.id === currentUser?.assignedBrandId) ||
@@ -420,24 +425,35 @@ export default function EmailsPage() {
       const brandParam = params.get("brandId");
       const leadParam = params.get("leadId");
       if (brandParam) setComposeBrandId(brandParam);
-      if (leadParam) setComposeLeadId(leadParam);
+      if (leadParam) {
+        setComposeLeadId(leadParam);
+        const matched = leads.find((l) => l.id === leadParam);
+        if (matched?.authorName) setComposeRecipientName(matched.authorName);
+      }
       if (toParam) {
         setComposeTo(toParam);
         if (subjParam) setComposeSubject(subjParam);
         setIsComposeOpen(true);
       }
     } catch {}
-  }, []);
+  }, [leads]);
 
   // Visible CRM leads filtered for this rep & search filters
   const repVisibleLeads = useMemo(() => {
+    const allowedBrandIds = new Set(availableComposeBrands.map((b) => b.id));
     return leads.filter((l) => {
       if (!isSuperUser) {
-        const ownsLead = l.closerId === currentUser?.id || l.closerPersona === currentPersona;
-        const isPool = (l.pipelineStage || "").toLowerCase().includes("pool");
-        if (!ownsLead && !isPool) return false;
+        const brandMatchPersona = l.brandId ? getPersonaForBrand(l.brandId)?.pseudonymName : null;
+        const ownsLead =
+          l.closerId === currentUser?.id ||
+          l.closerPersona === currentPersona ||
+          Boolean(brandMatchPersona && l.closerPersona === brandMatchPersona);
+        const isPoolInBrand =
+          (l.pipelineStage || "").toLowerCase().includes("pool") &&
+          (!l.brandId || allowedBrandIds.has(l.brandId));
+        if (!ownsLead && !isPoolInBrand) return false;
       }
-      if (leadBrandFilter !== "all" && !l.brandName.toLowerCase().includes(leadBrandFilter.toLowerCase())) {
+      if (leadBrandFilter !== "all" && l.brandName.toLowerCase() !== leadBrandFilter.toLowerCase()) {
         return false;
       }
       const st = (l.pipelineStage || "").toLowerCase();
@@ -462,7 +478,7 @@ export default function EmailsPage() {
       }
       return true;
     });
-  }, [leads, isSuperUser, currentUser?.id, currentPersona, leadBrandFilter, leadStageFilter, leadSearch]);
+  }, [leads, isSuperUser, currentUser?.id, currentPersona, availableComposeBrands, getPersonaForBrand, leadBrandFilter, leadStageFilter, leadSearch]);
 
   // Active Thread & Linked CRM Lead lookup
   const activeThread = useMemo(() => {
@@ -594,24 +610,26 @@ export default function EmailsPage() {
     const tpl = emailTemplates.find((t) => t.id === templateId);
     if (!tpl) return;
     const matchedLead = composeLeadId ? leads.find((l) => l.id === composeLeadId) : null;
-    const bName = matchedLead?.brandName || activeComposeBrand?.name || brands[0]?.name || "Publishing Desk";
+    const bName = matchedLead?.brandName || activeComposeBrand?.name || brands[0]?.name || "Sales Desk";
     const pName = activeComposePersona?.pseudonymName || currentPersona;
-    const pDid = activeComposePersona?.virtualPhoneDid || "+1 (302) 555-0100";
+    const pDid = activeComposePersona?.virtualPhoneDid || "";
     const firstName = matchedLead
       ? matchedLead.authorName.split(" ")[0]
       : composeTo
       ? composeTo.split("@")[0].split(".")[0]
-      : "Author";
-    const bookTitle = matchedLead?.books?.[0]?.title || `${matchedLead?.genre || "Publishing"} Manuscript`;
+      : "there";
+    const bookTitle = matchedLead?.books?.[0]?.title || `${matchedLead?.genre || "Project"} Scope`;
     const dealVal = matchedLead?.dealValue ? `$${Number(matchedLead.dealValue).toLocaleString()}` : "$2,500";
     const depVal = matchedLead?.depositRequirement ? `$${Number(matchedLead.depositRequirement).toLocaleString()}` : "$500";
+    const authorPhoneVal = matchedLead?.phoneNumber || "your phone";
 
     const replaceTokens = (s: string) =>
       s
         .replace(/\{\{\s*publishing_brand\s*\}\}|\{\{\s*brand_name\s*\}\}/gi, bName)
         .replace(/\{\{\s*closer_persona_name\s*\}\}|\{\{\s*closer_persona\s*\}\}/gi, pName)
-        .replace(/\{\{\s*closer_did_phone\s*\}\}|\{\{\s*closer_did\s*\}\}/gi, pDid)
+        .replace(/\{\{\s*closer_did_phone\s*\}\}|\{\{\s*closer_did\s*\}\}/gi, pDid || "our direct line")
         .replace(/\{\{\s*author_first_name\s*\}\}/gi, firstName)
+        .replace(/\{\{\s*author_phone\s*\}\}/gi, authorPhoneVal)
         .replace(/\{\{\s*book_title\s*\}\}/gi, bookTitle)
         .replace(/\{\{\s*genre\s*\}\}/gi, matchedLead?.genre || "Publishing")
         .replace(/\{\{\s*deal_value\s*\}\}/gi, dealVal)
@@ -729,6 +747,10 @@ export default function EmailsPage() {
     const ids = targetId ? [targetId] : selectedThreadIds.length > 0 ? selectedThreadIds : activeThreadId ? [activeThreadId] : [];
     if (ids.length === 0 || mutatingEmailAction) return;
     const isPermanent = selectedFolder === "trash";
+    if (isPermanent && currentUser?.role !== "owner") {
+      toast.error("Only the Company Owner can permanently delete email threads.");
+      return;
+    }
     setMutatingEmailAction(targetId ? `delete:${targetId}` : "delete:bulk");
     try {
       const res = await fetch("/api/emails/threads/batch", {
@@ -938,13 +960,23 @@ export default function EmailsPage() {
   // Send New Compose / Update Draft / Schedule Later
   const handleSendCompose = async (e: React.FormEvent, isDraft = false) => {
     e.preventDefault();
+    if (isSendingCompose) return;
     if (!isDraft && (!activeComposeBrand || !activeComposePersona?.brandEmail)) {
       toast.error(
         "No email address is assigned to your account yet. Assign one in Settings → Email Infrastructure."
       );
       return;
     }
-    if (!composeTo.trim() || (!isDraft && !composeSubject.trim()) || (!isDraft && !stripHtml(composeBody)) || isSendingCompose) {
+    if (!composeTo.trim() || !composeTo.includes("@")) {
+      toast.error("Please enter a valid recipient email address.");
+      return;
+    }
+    if (!isDraft && !composeSubject.trim()) {
+      toast.error("Please enter an email subject.");
+      return;
+    }
+    if (!isDraft && !stripHtml(composeBody)) {
+      toast.error("Please write an email message before sending.");
       return;
     }
     if (!isDraft && composeScheduleMode) {
@@ -954,6 +986,7 @@ export default function EmailsPage() {
         return;
       }
     }
+    const matchedComposeLead = composeLeadId ? leads.find((l) => l.id === composeLeadId) : null;
     setIsSendingCompose(true);
     try {
       const res = await fetch("/api/emails/send", {
@@ -972,7 +1005,12 @@ export default function EmailsPage() {
           fromEmail: activeComposePersona?.brandEmail || undefined,
           replyTo: activeComposePersona?.brandEmail || undefined,
           brandId: activeComposeBrand?.id,
-          brandName: activeComposeBrand?.name || brands[0]?.name || "Publishing Desk",
+          brandName: activeComposeBrand?.name || matchedComposeLead?.brandName || brands[0]?.name || "Sales Desk",
+          dealValue: matchedComposeLead?.dealValue || undefined,
+          depositAmount: matchedComposeLead?.depositRequirement || undefined,
+          genre: matchedComposeLead?.genre || undefined,
+          wordCount: matchedComposeLead?.wordCount || undefined,
+          authorPhone: matchedComposeLead?.phoneNumber || undefined,
           attachments: composeAttachments,
           isDraft,
           scheduledFor:
@@ -1148,9 +1186,9 @@ export default function EmailsPage() {
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer"
               >
                 <option value="all">All Brands</option>
-                {Array.from(new Set(leads.map((l) => l.brandName).filter(Boolean))).map((b) => (
-                  <option key={b} value={b}>
-                    {b}
+                {availableComposeBrands.map((b) => (
+                  <option key={b.id} value={b.name}>
+                    {b.name}
                   </option>
                 ))}
               </select>
@@ -1326,7 +1364,7 @@ export default function EmailsPage() {
             {/* Folder Pills */}
             <div className="p-2 rounded-2xl bg-white border border-slate-200 shadow-2xs flex flex-wrap gap-1">
               {[
-                { id: "inbox", label: "Inbox", count: folderCounts.unreadInbox || folderCounts.inbox },
+                { id: "inbox", label: "Inbox", count: folderCounts.unreadInbox },
                 { id: "sent", label: "Sent", count: folderCounts.sent },
                 { id: "scheduled", label: "Scheduled", count: folderCounts.scheduled },
                 { id: "drafts", label: "Drafts", count: folderCounts.drafts },
@@ -1377,7 +1415,7 @@ export default function EmailsPage() {
                   className="px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-800 max-w-[125px]"
                 >
                   <option value="all">All Brands</option>
-                  {brands.map((b) => (
+                  {availableComposeBrands.map((b) => (
                     <option key={b.id} value={b.name}>
                       {b.name}
                     </option>
@@ -1408,7 +1446,7 @@ export default function EmailsPage() {
                     </button>
                   ))}
                 </div>
-                {selectedFolder === "trash" && threads.length > 0 && (
+                {selectedFolder === "trash" && threads.length > 0 && currentUser?.role === "owner" && (
                   <button
                     type="button"
                     onClick={() => setShowEmptyTrashModal(true)}
@@ -1811,7 +1849,7 @@ export default function EmailsPage() {
 
                           <div
                             className="text-xs text-slate-800 leading-relaxed prose prose-xs max-w-none"
-                            dangerouslySetInnerHTML={{ __html: msg.bodyHtml }}
+                            dangerouslySetInnerHTML={{ __html: stripTrackingPixels(msg.bodyHtml) }}
                           />
 
                           {attachments.length > 0 && (
@@ -1836,36 +1874,62 @@ export default function EmailsPage() {
                   {/* Inline Actions: Scheduled Controls OR Resume Draft OR Reply / Reply All / Forward */}
                   <div className="p-3.5 border-t border-slate-200 bg-slate-50/50 space-y-2.5">
                     {activeThread.folder === "scheduled" ? (
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="text-xs font-semibold text-indigo-800 flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5" />
-                          <span>
-                            Scheduled for{" "}
-                            {activeThread.messages?.find((m) => m.status === "queued")?.scheduledFor
-                              ? new Date(
-                                  activeThread.messages.find((m) => m.status === "queued")!.scheduledFor!
-                                ).toLocaleString()
-                              : "Queued"}
-                          </span>
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleScheduledAction(activeThread.id, "cancel")}
-                            className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer"
-                          >
-                            Cancel Schedule
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleScheduledAction(activeThread.id, "send_now")}
-                            className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Send className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>Send Now</span>
-                          </button>
-                        </div>
-                      </div>
+                      (() => {
+                        const schedMsg =
+                          activeThread.messages?.find((m) => m.status === "queued") ||
+                          activeThread.messages?.find((m) => m.status === "failed");
+                        let lastErr = "";
+                        if (schedMsg?.scheduledMetaJson) {
+                          try {
+                            lastErr = JSON.parse(schedMsg.scheduledMetaJson).lastError || "";
+                          } catch {}
+                        }
+                        const isFailed = schedMsg?.status === "failed";
+                        return (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span
+                                className={`text-xs font-semibold flex items-center gap-1.5 ${
+                                  isFailed ? "text-rose-700" : "text-indigo-800"
+                                }`}
+                              >
+                                <Clock className="w-3.5 h-3.5" />
+                                <span>
+                                  {isFailed
+                                    ? "Scheduled send failed"
+                                    : `Scheduled for ${
+                                        schedMsg?.scheduledFor
+                                          ? new Date(schedMsg.scheduledFor).toLocaleString()
+                                          : "Queued"
+                                      }`}
+                                </span>
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleScheduledAction(activeThread.id, "cancel")}
+                                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer"
+                                >
+                                  Cancel Schedule
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleScheduledAction(activeThread.id, "send_now")}
+                                  className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Send className="w-3.5 h-3.5 text-emerald-400" />
+                                  <span>{isFailed ? "Retry Now" : "Send Now"}</span>
+                                </button>
+                              </div>
+                            </div>
+                            {isFailed && lastErr && (
+                              <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium">
+                                Error: {lastErr}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()
                     ) : activeThread.folder === "drafts" ? (
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="text-xs font-semibold text-slate-600">
@@ -2040,6 +2104,10 @@ export default function EmailsPage() {
                           onChange={setReplyText}
                           placeholder="Write your reply..."
                           minHeight="120px"
+                          brandName={activeThread.brandName || "Sales Desk"}
+                          closerPersona={activeReplyPersona?.pseudonymName || currentPersona}
+                          closerPhone={activeReplyPersona?.virtualPhoneDid || currentUser?.virtualPhoneDid || ""}
+                          brands={availableComposeBrands}
                         />
 
                         {replyAttachments.length > 0 && (
@@ -2386,6 +2454,10 @@ export default function EmailsPage() {
                     onChange={setComposeBody}
                     placeholder="Type your email message..."
                     minHeight={isComposeMaximized ? "380px" : "200px"}
+                    brandName={activeComposeBrand?.name || availableComposeBrands[0]?.name || "Sales Desk"}
+                    closerPersona={activeComposePersona?.pseudonymName || currentPersona}
+                    closerPhone={activeComposePersona?.virtualPhoneDid || currentUser?.virtualPhoneDid || ""}
+                    brands={assignedComposeBrands.length > 0 ? assignedComposeBrands : availableComposeBrands}
                   />
 
                   {composeAttachments.length > 0 && (

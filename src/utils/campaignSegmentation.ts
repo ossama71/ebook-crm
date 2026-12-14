@@ -152,6 +152,12 @@ export function evaluateCampaignLeadEligibility(
   if (!lead.emailAddress?.trim() || !lead.emailAddress.includes("@")) {
     return { lead, eligible: false, skipReason: "Invalid/Missing Email", attempts, tzCheck };
   }
+  if (cfg.emailFilters && typeof evaluateEmailAudienceFilters === "function") {
+    const filterReason = evaluateEmailAudienceFilters(lead, cfg.emailFilters);
+    if (filterReason) {
+      return { lead, eligible: false, skipReason: filterReason, attempts, tzCheck };
+    }
+  }
 
   return { lead, eligible: true, skipReason: null, attempts, tzCheck };
 }
@@ -531,8 +537,8 @@ export function renderCampaignTextTokens(
     publishing_brand: brandName,
     closer_persona: personaName,
     closer_persona_name: personaName,
-    closer_did: extra?.closerDid || "+1 (302) 555-0100",
-    closer_did_phone: extra?.closerDid || "+1 (302) 555-0100",
+    closer_did: extra?.closerDid || "",
+    closer_did_phone: extra?.closerDid || "",
     closer_email: extra?.closerEmail || "",
     brand_signature: `${personaName} | ${brandName}`,
     cta_link: ctaLink,

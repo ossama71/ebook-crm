@@ -29,15 +29,15 @@ const DEFAULT_TEMPLATES = [
   {
     category: "Legal & NDA",
     title: "Mutual NDA & IP Protection Request",
-    description: "Delaware-governed confidentiality agreement guaranteeing 100% author ownership of rights & royalties.",
+    description: "Confidentiality agreement protecting client rights & intellectual property.",
     subject: "Mutual Non-Disclosure & Intellectual Property Agreement | {{publishing_brand}}",
     bodyHtml: `<p>Dear {{author_first_name}},</p>
-<p>Before we review your manuscript outline and research materials for <strong>"{{book_title}}"</strong>, <strong>{{publishing_brand}}</strong> has generated our standard Mutual Non-Disclosure Agreement for your protection.</p>
+<p>Before we review your project outline and materials for <strong>"{{book_title}}"</strong>, <strong>{{publishing_brand}}</strong> has generated our standard Mutual Non-Disclosure Agreement for your protection.</p>
 <p><strong>Key protections included:</strong></p>
 <ul>
   <li><strong style="color: #047857;">100% Copyright Retention:</strong> You retain complete ownership of all characters, concepts, and written words.</li>
-  <li><strong style="color: #047857;">100% Royalty Ownership:</strong> You keep all royalties generated across Amazon KDP, Audible, and retail channels.</li>
-  <li><strong style="color: #4338ca;">Strict Confidentiality:</strong> All interview transcripts and recordings remain sealed under State of Delaware governing statutes.</li>
+  <li><strong style="color: #047857;">100% Royalty Ownership:</strong> You keep all royalties generated across retail channels.</li>
+  <li><strong style="color: #4338ca;">Strict Confidentiality:</strong> All interview transcripts and recordings remain strictly confidential under our mutual NDA terms.</li>
 </ul>
 <p>Please review the attached PDF countersigned by our operations department. Once confirmed, we can proceed safely with our phone consultation.</p>`,
     defaultAttachmentsJson: JSON.stringify([
@@ -76,11 +76,16 @@ const DEFAULT_TEMPLATES = [
   },
 ];
 
+let seedingTemplatesPromise: Promise<void> | null = null;
+
 export async function GET() {
   try {
     const sessionUser = await getSessionUser();
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    if (sessionUser.role === "marketer") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
     let templates = await prisma.dbEmailTemplate.findMany({
@@ -88,9 +93,19 @@ export async function GET() {
     });
 
     if (templates.length === 0) {
-      for (const tpl of DEFAULT_TEMPLATES) {
-        await prisma.dbEmailTemplate.create({ data: tpl });
+      if (!seedingTemplatesPromise) {
+        seedingTemplatesPromise = (async () => {
+          const count = await prisma.dbEmailTemplate.count();
+          if (count === 0) {
+            for (const tpl of DEFAULT_TEMPLATES) {
+              await prisma.dbEmailTemplate.create({ data: tpl });
+            }
+          }
+        })().finally(() => {
+          seedingTemplatesPromise = null;
+        });
       }
+      await seedingTemplatesPromise;
       templates = await prisma.dbEmailTemplate.findMany({
         orderBy: { createdAt: "asc" },
       });

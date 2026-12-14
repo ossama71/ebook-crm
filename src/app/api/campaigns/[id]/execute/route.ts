@@ -22,6 +22,7 @@ import {
 } from "@/lib/emailAi";
 import { evaluateLeadTimeWindow } from "@/utils/timezoneWindow";
 import { renderCampaignTextTokens } from "@/utils/campaignSegmentation";
+import { signTrackingParams } from "@/lib/trackingSignature";
 
 /** Resolve simple spintax blocks like {Hi|Hello|Hey} deterministically per index */
 function resolveSpintax(text: string, seed = 0): string {
@@ -232,10 +233,17 @@ export async function POST(
             data: campaign.channel === "email" ? { emailOptOut: true } : { smsOptOut: true },
           });
         }
-        if (manualPromoteToFollowups) {
+        if (manualPromoteToFollowups && sessionUser.role !== "marketer") {
           await prisma.lead.update({
             where: { id: lead.id },
-            data: { pipelineStage: "Hot Assigned", campaignCategoryId: null, routingDestination: "myself" },
+            data: {
+              pipelineStage: "Hot Assigned",
+              campaignCategoryId: null,
+              routingDestination: "myself",
+              ...(!lead.closerId
+                ? { closerId: sessionUser.id, closerPersona: attr.pseudonym || sessionUser.realFullName }
+                : {}),
+            },
           });
           await recordLeadLifecycleEvent({
             leadId: lead.id,
@@ -342,16 +350,28 @@ export async function POST(
 
     // Send a single preview/test email without logging against real leads
     if (action === "send_test_email" && sendTestTo) {
+      if (campaign.channel !== "email") {
+        return NextResponse.json(
+          { success: false, error: "Test emails can only be sent from Email channel campaigns." },
+          { status: 400 }
+        );
+      }
       const allowedTestBrands = await getAllowedBrandIds(sessionUser);
       const sampleLeadWhere: any = {
         pipelineStage: { in: ["Campaigns", "Newly Claimed"] },
         campaignCategoryId: campaign.categoryId ?? null,
       };
       if (allowedTestBrands !== null) {
-        if (sessionUser.role === "sales_lead" || sessionUser.role === "marketer") {
+        if (sessionUser.role === "sales_lead") {
           sampleLeadWhere.OR = [{ brandId: { in: allowedTestBrands } }, { brandId: null }];
+        } else if (sessionUser.role === "marketer") {
+          sampleLeadWhere.AND = [
+            { OR: [{ brandId: { in: allowedTestBrands } }, { brandId: null }] },
+            { OR: [{ closerId: sessionUser.id }, { closerId: null }] },
+          ];
         } else {
           sampleLeadWhere.closerId = sessionUser.id;
+          sampleLeadWhere.brandId = { in: allowedTestBrands };
         }
       }
       const sampleLead =
@@ -362,15 +382,15 @@ export async function POST(
           authorName: "Sample Author",
           phoneNumber: "+1 (555) 123-4567",
           emailAddress: "sample.author@example.com",
-          referenceNumber: "APX-48201",
+          referenceNumber: "REF-1001",
           isAuthor: true,
-          clientRole: "Direct Author",
+          clientRole: "Direct Client",
           locationCity: "Austin",
           locationState: "TX",
           locationCountry: "United States",
           timeZone: "CST",
           genre: "Fiction",
-          brandName: "Publishing Desk",
+          brandName: resolvedCampaignBrandName || "Sales Desk",
           dealValue: 3500,
           depositRequirement: 750,
           paymentType: "plan",
@@ -382,7 +402,7 @@ export async function POST(
           servicesSelected: JSON.stringify(["Developmental Editing", "Cover Design"]),
           books: [
             {
-              title: "The Midnight Horizon",
+              title: "Sample Project Title",
               genre: "Fiction",
               publishingPlatforms: JSON.stringify(["Amazon KDP"]),
             },
@@ -391,7 +411,7 @@ export async function POST(
 
       const testBrandId = requestedBrandId || (sampleLead as any).brandId || undefined;
       const testBrandName =
-        resolvedCampaignBrandName || (sampleLead as any).brandName || "Publishing Desk";
+        resolvedCampaignBrandName || (sampleLead as any).brandName || "Sales Desk";
 
       const { settings, brandAccount, personaAccount } = await getActiveEmailSettings(
         testBrandId,
@@ -403,7 +423,7 @@ export async function POST(
           ? sessionUser.westernPersonaName
           : null) ||
         sessionUser.realFullName;
-      const did = personaAccount?.virtualPhoneDid || sessionUser.virtualPhoneDid || "+1 (302) 555-0100";
+      const did = personaAccount?.virtualPhoneDid || sessionUser.virtualPhoneDid || "";
 
       let resolvedTestSubject = testSubject
         ? String(testSubject)
@@ -457,11 +477,21 @@ export async function POST(
         config.attachments,
         sessionUser.tenantId
       );
+      const isOwnerActor = sessionUser.role === "owner";
       const fromEmail =
         personaAccount?.brandEmail ||
-        brandAccount?.fromEmail ||
-        settings.defaultFromEmail ||
-        "";
+        (isOwnerActor
+          ? (brandAccount?.useCustomSmtp ? brandAccount.fromEmail : "") || settings.defaultFromEmail || ""
+          : "");
+      if (!fromEmail || !fromEmail.includes("@")) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `No sender email is configured for ${testBrandName}. Assign an email to your account or configure a Brand Relay in Settings → Email Infrastructure.`,
+          },
+          { status: 400 }
+        );
+      }
       const dispatch = await sendEmail({
         to: String(sendTestTo).trim(),
         recipientName: "CRM Test Preview",
@@ -469,9 +499,11 @@ export async function POST(
         html,
         fromName: persona,
         fromEmail,
-        replyTo: personaAccount?.brandEmail || brandAccount?.replyToEmail || fromEmail,
+        replyTo: personaAccount?.replyToEmail || personaAccount?.brandEmail || brandAccount?.replyToEmail || fromEmail,
         brandId: testBrandId,
+        brandName: testBrandName,
         senderUserId: sessionUser.id,
+        appBaseUrl: (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "").replace(/\/+$/, ""),
         attachments: testAttachments.length > 0 ? testAttachments : undefined,
       });
 
@@ -490,6 +522,13 @@ export async function POST(
       });
     }
 
+    if (campaign.status === "paused") {
+      return NextResponse.json(
+        { success: false, error: "Campaign is currently paused. Resume the campaign before executing." },
+        { status: 400 }
+      );
+    }
+
     // Fetch target leads in this campaign's category (Brand selects which brand we approach FROM, not filter)
     const allowedExecBrands = await getAllowedBrandIds(sessionUser);
     const whereClause: any = {
@@ -500,10 +539,16 @@ export async function POST(
       whereClause.id = { in: requestedLeadIds };
     }
     if (allowedExecBrands !== null) {
-      if (sessionUser.role === "sales_lead" || sessionUser.role === "marketer") {
+      if (sessionUser.role === "sales_lead") {
         whereClause.OR = [{ brandId: { in: allowedExecBrands } }, { brandId: null }];
+      } else if (sessionUser.role === "marketer") {
+        whereClause.AND = [
+          { OR: [{ brandId: { in: allowedExecBrands } }, { brandId: null }] },
+          { OR: [{ closerId: sessionUser.id }, { closerId: null }] },
+        ];
       } else {
         whereClause.closerId = sessionUser.id;
+        whereClause.brandId = { in: allowedExecBrands };
       }
     }
 
@@ -523,6 +568,11 @@ export async function POST(
       where: { userId: sessionUser.id },
     });
     const personaByBrand = new Map(userPersonas.map((p) => [p.brandId, p]));
+
+    const preResolvedAttachments =
+      campaign.channel === "email"
+        ? await resolveCampaignAttachments(config.attachments, sessionUser.tenantId)
+        : { smtpAttachments: [], dbAttachmentsMeta: [] };
 
     const approvedDraftMap = new Map<string, { subject: string; bodyHtml: string }>();
     if (Array.isArray(approvedDrafts)) {
@@ -666,7 +716,7 @@ export async function POST(
             channel: "email",
             status: "sent",
             variant: "A",
-            stepNumber: 1,
+            stepNumber: Number(stepNumber) || 1,
             outcome: "Dispatching...",
             recipientContact: toEmail,
             messagePreview: subject,
@@ -674,28 +724,35 @@ export async function POST(
           },
         });
 
-        const { settings, brandAccount } = await getActiveEmailSettings(
+        const { settings, brandAccount, personaAccount } = await getActiveEmailSettings(
           effectiveBrandId || undefined,
           sessionUser.id
         );
-        const appBase = (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "http://localhost:3000").replace(/\/+$/, "");
+        const appBase = (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "").replace(/\/+$/, "");
         const activeTenantId = sessionUser.tenantId || "omni-tenant-01";
         const tenantParam = `tenant=${encodeURIComponent(activeTenantId)}`;
+        const messageKey = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+        const openSig = signTrackingParams(["open", campaign.id, lead.id, execLog.id]);
+        const unsubSig = signTrackingParams(["unsub", campaign.id, lead.id]);
         const openPixelUrl =
-          settings.enableOpenTracking !== false
-            ? `${appBase}/api/campaigns/track/open?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&log=${encodeURIComponent(execLog.id)}&${tenantParam}`
+          settings.enableOpenTracking !== false && appBase
+            ? `${appBase}/api/campaigns/track/open?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&log=${encodeURIComponent(execLog.id)}&mid=${encodeURIComponent(messageKey)}&${tenantParam}&sig=${encodeURIComponent(openSig)}`
             : undefined;
         const unsubscribeUrl =
-          settings.enableUnsubscribeFooter !== false
-            ? `${appBase}/api/campaigns/track/unsubscribe?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&${tenantParam}`
+          settings.enableUnsubscribeFooter !== false && appBase
+            ? `${appBase}/api/campaigns/track/unsubscribe?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&${tenantParam}&sig=${encodeURIComponent(unsubSig)}`
             : undefined;
 
         const bodyWithClickTracking =
-          settings.enableClickTracking !== false
+          settings.enableClickTracking !== false && appBase
             ? bodyRaw.replace(
                 /href=(["'])(https?:\/\/[^"']+)\1/gi,
-                (_m, q, targetUrl) =>
-                  `href=${q}${appBase}/api/campaigns/track/click?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&log=${encodeURIComponent(execLog.id)}&${tenantParam}&url=${encodeURIComponent(targetUrl)}${q}`
+                (_m, q, rawHref) => {
+                  const decodedUrl = String(rawHref).replace(/&amp;/g, "&");
+                  const clickSig = signTrackingParams(["click", campaign.id, lead.id, execLog.id, decodedUrl]);
+                  return `href=${q}${appBase}/api/campaigns/track/click?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&log=${encodeURIComponent(execLog.id)}&${tenantParam}&url=${encodeURIComponent(decodedUrl)}&sig=${encodeURIComponent(clickSig)}${q}`;
+                }
               )
             : bodyRaw;
 
@@ -707,17 +764,15 @@ export async function POST(
           unsubscribeUrl,
         });
 
+        const isOwnerActor = sessionUser.role === "owner";
         const fromEmail =
-          bp?.brandEmail ||
-          brandAccount?.fromEmail ||
-          settings.defaultFromEmail ||
-          "";
+          personaAccount?.brandEmail ||
+          (isOwnerActor
+            ? (brandAccount?.useCustomSmtp ? brandAccount.fromEmail : "") || settings.defaultFromEmail || ""
+            : "");
         const fromName = customerPersona;
 
-        const { smtpAttachments, dbAttachmentsMeta } = await resolveCampaignAttachments(
-          config.attachments,
-          sessionUser.tenantId
-        );
+        const { smtpAttachments, dbAttachmentsMeta } = preResolvedAttachments;
 
         const dispatchRes = await sendEmail({
           to: toEmail,
@@ -726,10 +781,11 @@ export async function POST(
           html: htmlBody,
           fromName,
           fromEmail,
-          replyTo: bp?.brandEmail || brandAccount?.replyToEmail || fromEmail,
+          replyTo: personaAccount?.replyToEmail || personaAccount?.brandEmail || brandAccount?.replyToEmail || fromEmail,
           brandId: effectiveBrandId || undefined,
           brandName: effectiveBrandName,
           senderUserId: sessionUser.id,
+          appBaseUrl: appBase,
           attachments: smtpAttachments.length > 0 ? smtpAttachments : undefined,
         });
 
@@ -759,7 +815,7 @@ export async function POST(
             folder: "sent",
             dealValue: Number(lead.dealValue) || 0,
             depositAmount: Number(lead.depositRequirement) || 0,
-            genre: lead.genre || "Publishing",
+            genre: lead.genre || "General",
             wordCount: Number(lead.wordCount) || 0,
             leadId: lead.id,
             unread: false,
@@ -768,6 +824,7 @@ export async function POST(
 
         await prisma.emailMessage.create({
           data: {
+            id: messageKey,
             threadId: thread.id,
             senderType: "closer",
             senderName: fromName,
@@ -920,10 +977,15 @@ export async function POST(
         const phone = lead.phoneNumber?.trim();
         const outcomeStr = callOutcome || "Call Attempted — Logged";
         const isDnc = /do not call|\bdnc\b/i.test(outcomeStr);
-        const isPositiveOutcome = /accepted|interested|proposal|quote|moving forward|callback|call me later|promote/i.test(
+        const isNegativeOutcome = /declined|rejected|not interested|opted out|uninterested|\bdnc\b|do not call/i.test(
           outcomeStr
         );
-        const isConnected = /accepted|declined|rejected|call me later|callback|gatekeeper|wrong person|needs time/i.test(
+        const isPositiveOutcome =
+          !isNegativeOutcome &&
+          /accepted|interested|proposal|quote|moving forward|callback|call back|call me later|promote/i.test(
+            outcomeStr
+          );
+        const isConnected = /accepted|declined|rejected|proposal|quote|call me later|callback|call back|gatekeeper|wrong person|needs time/i.test(
           outcomeStr
         );
 
@@ -1026,7 +1088,7 @@ export async function POST(
           },
         });
 
-        if (/call me later|callback/i.test(outcomeStr) || callbackAt || callbackTimeOptional) {
+        if (/call me later|callback|call back/i.test(outcomeStr) || callbackAt || callbackTimeOptional) {
           const parsedCb = callbackAt ? new Date(callbackAt) : null;
           const fallbackTomorrow = new Date();
           fallbackTomorrow.setDate(fallbackTomorrow.getDate() + 1);
@@ -1039,7 +1101,7 @@ export async function POST(
             data: {
               leadId: lead.id,
               authorName: lead.authorName,
-              brandName: lead.brandName,
+              brandName: effectiveBrandName,
               closerPersona: customerPersona,
               channel: "Phone Call",
               purpose: callbackTimeOptional
@@ -1049,7 +1111,7 @@ export async function POST(
               campaignTag: campaign.name,
               scheduledAt: scheduledDate,
               plannedAction: callbackTimeOptional
-                ? `Call back author (Flexible / Time Optional) — ${campaign.name}`
+                ? `Call back contact (Flexible / Time Optional) — ${campaign.name}`
                 : `Call back at ${scheduledDate.toLocaleString()} — ${campaign.name}`,
               status: "scheduled",
               notes: callNotes?.trim() || undefined,
@@ -1059,14 +1121,19 @@ export async function POST(
 
         const leadUpdates: any = {};
         if (isDnc) leadUpdates.doNotCall = true;
-        if (promoteToFollowups && !isDnc) {
+        const canPromote = promoteToFollowups && !isDnc && sessionUser.role !== "marketer";
+        if (canPromote) {
           leadUpdates.pipelineStage = "Hot Assigned";
           leadUpdates.campaignCategoryId = null;
           leadUpdates.routingDestination = "myself";
+          if (!lead.closerId) {
+            leadUpdates.closerId = sessionUser.id;
+            leadUpdates.closerPersona = customerPersona;
+          }
         }
         if (Object.keys(leadUpdates).length > 0) {
           await prisma.lead.update({ where: { id: lead.id }, data: leadUpdates });
-          if (promoteToFollowups && !isDnc) {
+          if (canPromote) {
             await recordLeadLifecycleEvent({
               leadId: lead.id,
               eventType: "stage_changed",
@@ -1074,7 +1141,7 @@ export async function POST(
               title: `Moved to Follow-ups from ${campaign.name}`,
               details: `Promoted after call outcome: ${outcomeStr}`,
               outcome: "Hot Assigned",
-              brandName: lead.brandName || "Publishing Desk",
+              brandName: effectiveBrandName,
               repRealName: sessionUser.realFullName || null,
               pseudonym: customerPersona,
               actorName: actorDisplayLabel,
@@ -1094,12 +1161,12 @@ export async function POST(
     const updatedCampaign = await prisma.outreachCampaign.update({
       where: { id: campaign.id },
       data: {
-        status: "running",
+        status: executedNow > 0 ? "running" : campaign.status,
         totalTargeted: Math.max(campaign.totalTargeted, leads.length),
         executedCount: { increment: executedNow },
         connectedOrDeliveredCount: { increment: positiveOrDelivered },
         repliedOrPositiveCount: { increment: repliedOrPositive },
-        lastRunAt: new Date(),
+        lastRunAt: executedNow > 0 ? new Date() : campaign.lastRunAt,
       },
       include: {
         category: true,

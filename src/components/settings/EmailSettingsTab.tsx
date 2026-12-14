@@ -139,8 +139,11 @@ export function EmailSettingsTab() {
   const [brandAccounts, setBrandAccounts] = useState<Record<string, BrandEmailAccount>>({});
   const [mailboxes, setMailboxes] = useState<BrandMailboxItem[]>([]);
   const [staff, setStaff] = useState<StaffSummary[]>([]);
-  const [showPassword, setShowPassword] = useState(false);
+  const [tenantSlug, setTenantSlug] = useState<string>("omni-tenant-01");
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [showWebhookSecret, setShowWebhookSecret] = useState(false);
+  const [rotatingWebhookSecret, setRotatingWebhookSecret] = useState(false);
+  const [brandRelayPreset, setBrandRelayPreset] = useState<string>("google_workspace");
 
   // Test Tool State ("brand:<id>" or "mailbox:<id>")
   const [testRecipient, setTestRecipient] = useState("");
@@ -180,7 +183,8 @@ export function EmailSettingsTab() {
         setBrands(data.brands || []);
         setBrandAccounts(data.brandAccounts || {});
         setMailboxes(data.mailboxes || []);
-        setStaff(data.staff || []);
+        setStaff((data.staff || []).filter((s: StaffSummary) => s.role !== "marketer"));
+        if (data.tenantSlug) setTenantSlug(data.tenantSlug);
         if (data.mailboxes?.length > 0) {
           setTestBrandId(`mailbox:${data.mailboxes[0].id}`);
         } else if (data.brands?.length > 0) {
@@ -209,6 +213,7 @@ export function EmailSettingsTab() {
 
       const data = await safeParseResponseJson(res);
       if (res.ok && data?.success) {
+        if (data.settings) setSettings(data.settings);
         setToastMessage("✓ Outbound email infrastructure settings saved successfully!");
         setTimeout(() => setToastMessage(null), 3500);
       } else {
@@ -301,7 +306,7 @@ export function EmailSettingsTab() {
       const fromEmail = selectedMailbox?.email || brandAccount?.fromEmail || settings.defaultFromEmail;
       const fromName = selectedMailbox?.fromName || brandAccount?.fromName || settings.defaultFromName;
 
-      if (!host || !username) {
+      if (!host || (!username && encryption !== "none")) {
         setTestSuccess(false);
         setTestDiagnostics([
           {
@@ -473,7 +478,19 @@ export function EmailSettingsTab() {
         toast.error(await extractApiErrorMessage(res, "Failed to delete brand email.", data));
         return;
       }
-      setMailboxes(prev => prev.filter(m => m.id !== mailbox.id));
+      setMailboxes(prev => {
+        const remaining = prev.filter(m => m.id !== mailbox.id);
+        if (testBrandId === `mailbox:${mailbox.id}`) {
+          if (remaining.length > 0) {
+            setTestBrandId(`mailbox:${remaining[0].id}`);
+          } else if (brands.length > 0) {
+            setTestBrandId(`brand:${brands[0].id}`);
+          } else {
+            setTestBrandId("");
+          }
+        }
+        return remaining;
+      });
       toast.success(`Removed ${mailbox.email}`);
       refreshCurrentUser().catch(() => {});
       refreshEmployees().catch(() => {});
@@ -482,11 +499,38 @@ export function EmailSettingsTab() {
     }
   };
 
+  const getInboundWebhookUrl = () => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://crm.yourdomain.com";
+    return `${origin}/api/emails/inbound?tenant=${encodeURIComponent(tenantSlug)}`;
+  };
+
   const copyInboundWebhook = () => {
-    const url = `${window.location.origin}/api/emails/inbound`;
-    navigator.clipboard.writeText(url);
+    navigator.clipboard.writeText(getInboundWebhookUrl());
     setCopiedWebhook(true);
     setTimeout(() => setCopiedWebhook(false), 2000);
+  };
+
+  const handleRotateWebhookSecret = async () => {
+    try {
+      setRotatingWebhookSecret(true);
+      const res = await fetch("/api/settings/email", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...settings, rotateWebhookSecret: true }),
+      });
+      const data = await safeParseResponseJson(res);
+      if (res.ok && data?.success && data.settings) {
+        setSettings(data.settings);
+        setShowWebhookSecret(true);
+        toast.success("Generated new inbound webhook secret.");
+      } else {
+        toast.error(await extractApiErrorMessage(res, "Failed to rotate webhook secret.", data));
+      }
+    } catch (err) {
+      toast.error(getFriendlyErrorMessage(err, "Unable to rotate webhook secret."));
+    } finally {
+      setRotatingWebhookSecret(false);
+    }
   };
 
   if (loading) {
@@ -894,7 +938,7 @@ export function EmailSettingsTab() {
 
           <div className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 flex items-center justify-between gap-3">
             <div>
-              <span className="text-xs font-bold text-slate-900 block">Delaware Statutory Legal Disclaimer</span>
+              <span className="text-xs font-bold text-slate-900 block">Auto-Include Unsubscribe &amp; Compliance Footer</span>
             </div>
             <ToggleSwitch
               checked={settings.enableUnsubscribeFooter}
@@ -931,12 +975,12 @@ export function EmailSettingsTab() {
         </div>
 
         <p className="text-xs text-slate-600 leading-relaxed">
-          Configure your email MX provider (SendGrid Inbound Parse, Cloudflare Email Routing, or Mailgun) to post incoming author replies to your unique webhook endpoint. Author replies will automatically attach to active pipeline leads!
+          Configure your email MX provider (SendGrid Inbound Parse, Cloudflare Email Routing, or Mailgun) to post incoming replies to your tenant webhook endpoint with the <code className="px-1 py-0.5 rounded bg-slate-100 font-mono text-[11px]">x-webhook-secret</code> header.
         </p>
 
         <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
           <code className="text-xs font-mono text-indigo-700 truncate select-all">
-            {typeof window !== "undefined" ? window.location.origin : "https://crm.yourdomain.com"}/api/emails/inbound
+            {getInboundWebhookUrl()}
           </code>
           <button
             type="button"
@@ -946,6 +990,38 @@ export function EmailSettingsTab() {
             {copiedWebhook ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
             <span>{copiedWebhook ? "Copied!" : "Copy Endpoint"}</span>
           </button>
+        </div>
+
+        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-[11px] font-bold text-slate-700 block">Webhook Signing Secret (<code className="font-mono">x-webhook-secret</code>)</span>
+            <code className="text-xs font-mono text-slate-800 break-all">
+              {showWebhookSecret
+                ? settings.inboundWebhookSecret || "Not generated yet"
+                : settings.inboundWebhookSecret
+                ? "••••••••••••••••••••••••"
+                : "Not generated yet"}
+            </code>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowWebhookSecret((prev) => !prev)}
+              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-xs flex items-center gap-1 cursor-pointer"
+            >
+              {showWebhookSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span>{showWebhookSecret ? "Hide" : "Reveal"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={rotatingWebhookSecret}
+              onClick={handleRotateWebhookSecret}
+              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              {rotatingWebhookSecret && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>Rotate Secret</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1015,8 +1091,10 @@ export function EmailSettingsTab() {
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">Mail Provider Preset</label>
                     <select
+                      value={brandRelayPreset}
                       onChange={e => {
                         const preset = getEmailProviderPreset(e.target.value);
+                        setBrandRelayPreset(preset.id);
                         setEditingBrandAccount({
                           ...editingBrandAccount,
                           smtpHost: preset.host,
@@ -1024,7 +1102,6 @@ export function EmailSettingsTab() {
                           smtpEncryption: preset.encryption,
                         });
                       }}
-                      defaultValue="google_workspace"
                       className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 font-semibold cursor-pointer"
                     >
                       {EMAIL_PROVIDER_PRESETS.map(preset => (
@@ -1050,8 +1127,14 @@ export function EmailSettingsTab() {
                       <label className="block text-[11px] font-semibold text-slate-700 mb-1">Port</label>
                       <input
                         type="number"
-                        value={editingBrandAccount.smtpPort || 587}
-                        onChange={e => setEditingBrandAccount({ ...editingBrandAccount, smtpPort: Number(e.target.value) })}
+                        value={editingBrandAccount.smtpPort ?? ""}
+                        onChange={e =>
+                          setEditingBrandAccount({
+                            ...editingBrandAccount,
+                            smtpPort: e.target.value ? Number(e.target.value) : undefined,
+                          })
+                        }
+                        placeholder="587"
                         className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 font-mono"
                       />
                     </div>
@@ -1266,8 +1349,14 @@ export function EmailSettingsTab() {
                       <label className="block text-[11px] font-semibold text-slate-700 mb-1">Port</label>
                       <input
                         type="number"
-                        value={editingMailbox.smtpPort || 587}
-                        onChange={e => setEditingMailbox({ ...editingMailbox, smtpPort: Number(e.target.value) })}
+                        value={editingMailbox.smtpPort ?? ""}
+                        onChange={e =>
+                          setEditingMailbox({
+                            ...editingMailbox,
+                            smtpPort: e.target.value ? Number(e.target.value) : undefined,
+                          })
+                        }
+                        placeholder="587"
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono"
                       />
                     </div>

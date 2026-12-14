@@ -55,7 +55,7 @@ export function EmailRunnerModal({
   leads,
   onExecuted,
 }: EmailRunnerModalProps) {
-  const { brands } = useAuth();
+  const { brands, currentUser, getPersonaForBrand } = useAuth();
   const [approachingBrandId, setApproachingBrandId] = useState<string>("");
   const [reviewIndex, setReviewIndex] = useState<number>(0);
   const [testEmailAddr, setTestEmailAddr] = useState("");
@@ -120,14 +120,27 @@ export function EmailRunnerModal({
   const resolvedApproachingBrand = approachingBrandId
     ? brands.find((b) => b.id === approachingBrandId) || null
     : null;
+  const effectiveBrandIdForPreview = approachingBrandId || activeLead?.brandId || "";
+  const previewBrandPersona = effectiveBrandIdForPreview
+    ? getPersonaForBrand(effectiveBrandIdForPreview)
+    : null;
+  const previewPersonaName =
+    previewBrandPersona?.pseudonymName ||
+    (currentUser?.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment"
+      ? currentUser.westernPersonaName
+      : null) ||
+    currentUser?.realFullName ||
+    activeLead?.closerPersona ||
+    "Sales Representative";
+  const previewCloserDid = previewBrandPersona?.virtualPhoneDid || currentUser?.virtualPhoneDid || "";
   const effectiveBrandName =
-    resolvedApproachingBrand?.name || activeLead?.brandName || "Publishing Desk";
+    resolvedApproachingBrand?.name || activeLead?.brandName || "Sales Desk";
 
   const generateDraftForSingleLead = async (
     lead: NegotiationLead
   ): Promise<ReviewedAiDraft> => {
     const brandNameForLead =
-      resolvedApproachingBrand?.name || lead.brandName || "Publishing Desk";
+      resolvedApproachingBrand?.name || lead.brandName || "Sales Desk";
     const res = await fetch("/api/ai/email", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -585,6 +598,12 @@ export function EmailRunnerModal({
                             </div>
                           )}
 
+                          {activeDraft.error && (
+                            <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold">
+                              AI personalization note: {activeDraft.error} — Review or click Regenerate.
+                            </div>
+                          )}
+
                           {activeDraft.points.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[10px] font-bold text-slate-500">
@@ -715,16 +734,17 @@ export function EmailRunnerModal({
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
                     <div className="text-xs font-extrabold text-slate-900">
                       Subject:{" "}
-                      {renderCampaignTextTokens(cfg.subject || "", activeLead, activeLead.closerPersona, {
+                      {renderCampaignTextTokens(cfg.subject || "", activeLead, previewPersonaName, {
                         brandName: effectiveBrandName,
+                        closerDid: previewCloserDid,
                       })}
                     </div>
                     {(() => {
                       const rendered = renderCampaignTextTokens(
                         cfg.body || "",
                         activeLead,
-                        activeLead.closerPersona,
-                        { brandName: effectiveBrandName }
+                        previewPersonaName,
+                        { brandName: effectiveBrandName, closerDid: previewCloserDid }
                       );
                       const isHtml = /<[a-z][\s\S]*>/i.test(rendered);
                       if (isHtml) {
@@ -828,7 +848,13 @@ export function EmailRunnerModal({
                     <span className="font-semibold text-slate-800 truncate">
                       {f.name} ({f.email})
                     </span>
-                    <span className="font-bold text-emerald-700 shrink-0">{f.status}</span>
+                    <span
+                      className={`font-bold shrink-0 ${
+                        f.status === "Sent" ? "text-emerald-700" : "text-rose-700"
+                      }`}
+                    >
+                      {f.status}
+                    </span>
                   </div>
                 ))}
               </div>

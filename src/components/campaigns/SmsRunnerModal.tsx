@@ -195,8 +195,12 @@ export function SmsRunnerModal({
       });
       const data = await safeParseResponseJson(res);
       const firstResult = data?.results?.[0];
+      const isSkippedOrFailed =
+        !res.ok || !data?.success || firstResult?.status === "skipped" || firstResult?.status === "failed";
       const errMsg = !res.ok || !data?.success
         ? await extractApiErrorMessage(res, firstResult?.reason || "Failed to log SMS dispatch.", data)
+        : firstResult?.status === "skipped" || firstResult?.status === "failed"
+        ? firstResult?.reason || `Skipped (${firstResult?.status})`
         : null;
 
       setFeed((prev) => [
@@ -205,14 +209,14 @@ export function SmsRunnerModal({
           phone: lead.phoneNumber || "",
           text: renderedMsgs.join(" -> "),
           count: renderedMsgs.length,
-          status: errMsg ? errMsg : "Sent / Logged",
+          status: isSkippedOrFailed ? errMsg || "Skipped / Failed" : "Sent / Logged",
           at: new Date().toLocaleTimeString(),
         },
         ...prev,
       ]);
 
       await onExecuted();
-      return !errMsg;
+      return !isSkippedOrFailed;
     } catch (err) {
       setFeed((prev) => [
         {

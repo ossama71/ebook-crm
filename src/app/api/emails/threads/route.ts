@@ -180,10 +180,47 @@ export async function GET(request: NextRequest) {
       } else if (sessionUser.role === "sales_lead") {
         accessScope = { OR: brandMatchConditions };
       } else {
+        const repNames = Array.from(
+          new Set(
+            [
+              sessionUser.realFullName,
+              sessionUser.westernPersonaName !== "Pending Assignment"
+                ? sessionUser.westernPersonaName
+                : null,
+              ...personas.map((p) => p.pseudonymName),
+            ]
+              .map((s) => (s || "").trim())
+              .filter(Boolean)
+          )
+        );
+        const repEmails = Array.from(
+          new Set(
+            [sessionUser.brandEmail, ...personas.map((p) => p.brandEmail)]
+              .map((s) => (s || "").trim().toLowerCase())
+              .filter(Boolean)
+          )
+        );
+        const unlinkedOwnMatchers: any[] = [];
+        if (repNames.length > 0) {
+          unlinkedOwnMatchers.push({ closerPersona: { in: repNames } });
+        }
+        if (repEmails.length > 0) {
+          unlinkedOwnMatchers.push({
+            messages: { some: { senderType: "closer", senderEmail: { in: repEmails } } },
+          });
+        }
+
         accessScope = {
           AND: [
             { OR: brandMatchConditions },
-            { OR: [{ leadId: null }, { leadId: { in: repLeadIds } }] },
+            {
+              OR: [
+                ...(repLeadIds.length > 0 ? [{ leadId: { in: repLeadIds } }] : []),
+                ...(unlinkedOwnMatchers.length > 0
+                  ? [{ leadId: null, OR: unlinkedOwnMatchers }]
+                  : []),
+              ],
+            },
           ],
         };
       }

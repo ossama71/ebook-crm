@@ -7,6 +7,7 @@ import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson 
 import TipTapEmailEditor from "@/components/emails/TipTapEmailEditor";
 import { CampaignCategoryItem, OutreachCampaignItem } from "@/types/radar";
 import { BrandInfo } from "@/types/auth";
+import { useAuth } from "@/context/AuthContext";
 import type { EmailAiTone, EmailAiLength } from "@/lib/aiPrompts";
 import {
   Phone,
@@ -155,6 +156,10 @@ export function CreateCampaignModal({
   editingCampaign,
   onCreated,
 }: CreateCampaignModalProps) {
+  const { currentUser } = useAuth();
+  const canManageTemplates = currentUser?.role === "owner" || currentUser?.role === "sales_lead";
+  const canDeleteTemplates = currentUser?.role === "owner";
+
   const [name, setName] = useState("");
   const [channel, setChannel] = useState<"call" | "text" | "email">("call");
   const [categoryId, setCategoryId] = useState<string>("unassigned");
@@ -231,6 +236,8 @@ export function CreateCampaignModal({
     setErrorMsg(null);
     setTemplateNotice(null);
     setShowCreatePreset(false);
+    setShowPlaceholderPicker(false);
+    setActiveSmsIdx(0);
     setNewPresetName("");
     setNewTemplateCategory("Custom");
     loadEmailLibrary();
@@ -243,8 +250,8 @@ export function CreateCampaignModal({
       setBrandId(editingCampaign.brandId || "all");
 
       // Hydrate Call config
-      if (cfg.autoAdvanceNextLead !== undefined) setAutoAdvanceNextLead(Boolean(cfg.autoAdvanceNextLead));
-      if (cfg.autoPromoteOnPositiveCall !== undefined) setAutoPromoteOnPositiveCall(Boolean(cfg.autoPromoteOnPositiveCall));
+      setAutoAdvanceNextLead(cfg.autoAdvanceNextLead !== undefined ? Boolean(cfg.autoAdvanceNextLead) : true);
+      setAutoPromoteOnPositiveCall(cfg.autoPromoteOnPositiveCall !== undefined ? Boolean(cfg.autoPromoteOnPositiveCall) : true);
 
       // Hydrate Text config (supporting both multi-message arrays and legacy single template)
       if (cfg.smsExecutionMode === "manual_copy" || cfg.smsExecutionMode === "manual_step") {
@@ -252,12 +259,8 @@ export function CreateCampaignModal({
       } else {
         setSmsExecutionMode("auto_app_handoff");
       }
-      if (cfg.sendIntervalSeconds && editingCampaign.channel === "text") {
-        setSmsIntervalSeconds(Number(cfg.sendIntervalSeconds));
-      }
-      if (cfg.smsMessageGapSeconds !== undefined) {
-        setSmsMessageGapSeconds(Number(cfg.smsMessageGapSeconds));
-      }
+      setSmsIntervalSeconds(cfg.sendIntervalSeconds && editingCampaign.channel === "text" ? Number(cfg.sendIntervalSeconds) : 15);
+      setSmsMessageGapSeconds(cfg.smsMessageGapSeconds !== undefined ? Number(cfg.smsMessageGapSeconds) : 3);
       if (Array.isArray(cfg.smsMessages) && cfg.smsMessages.length > 0) {
         setSmsMessages(cfg.smsMessages.map((m: unknown) => String(m || "")));
       } else if (cfg.messageTemplate) {
@@ -269,9 +272,10 @@ export function CreateCampaignModal({
         ]);
       }
 
-      // Hydrate Email config
-      if (cfg.subject) setSubject(cfg.subject);
-      if (cfg.body) setBody(plainTextToHtml(cfg.body));
+      // Hydrate Email config (reset defaults cleanly if not set on campaign)
+      setEmailPreset("preset::custom");
+      setSubject(typeof cfg.subject === "string" ? cfg.subject : "");
+      setBody(typeof cfg.body === "string" ? plainTextToHtml(cfg.body) : "");
       setEmailAttachments(Array.isArray(cfg.attachments) ? cfg.attachments : []);
       setEmailMode(cfg.emailMode === "ai_personalized" ? "ai_personalized" : "template");
       setAiCampaignPurpose(typeof cfg.aiPurpose === "string" ? cfg.aiPurpose : "");
@@ -482,7 +486,7 @@ export function CreateCampaignModal({
   const selectedBrandName =
     (brandId !== "all" ? brands.find((b) => b.id === brandId)?.name : undefined) ||
     brands[0]?.name ||
-    "Apex Publishers";
+    "Sales Desk";
 
   const showTempNotice = (msg: string) => {
     setTemplateNotice(msg);
@@ -1111,7 +1115,7 @@ export function CreateCampaignModal({
                               {templateNotice}
                             </span>
                           )}
-                          {selectedDbTemplate && !selectedDbTemplate.isSystem && (
+                          {selectedDbTemplate && !selectedDbTemplate.isSystem && canManageTemplates && (
                             <>
                               <button
                                 type="button"
@@ -1123,34 +1127,38 @@ export function CreateCampaignModal({
                                 <Save className="w-3 h-3" />
                                 <span>Save Template</span>
                               </button>
-                              <button
-                                type="button"
-                                disabled={isDeletingPreset}
-                                onClick={() => handleDeleteCustomPreset(selectedDbTemplate.id)}
-                                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-bold cursor-pointer flex items-center gap-1 disabled:opacity-60 disabled:cursor-wait"
-                                title="Delete selected template"
-                              >
-                                {isDeletingPreset ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Trash2 className="w-3 h-3" />
-                                )}
-                                <span>{isDeletingPreset ? "Deleting..." : "Delete"}</span>
-                              </button>
+                              {canDeleteTemplates && (
+                                <button
+                                  type="button"
+                                  disabled={isDeletingPreset}
+                                  onClick={() => handleDeleteCustomPreset(selectedDbTemplate.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-bold cursor-pointer flex items-center gap-1 disabled:opacity-60 disabled:cursor-wait"
+                                  title="Delete selected template"
+                                >
+                                  {isDeletingPreset ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3 h-3" />
+                                  )}
+                                  <span>{isDeletingPreset ? "Deleting..." : "Delete"}</span>
+                                </button>
+                              )}
                             </>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowCreatePreset((v) => !v);
-                              setNewPresetName("");
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[11px] font-bold cursor-pointer flex items-center gap-1"
-                            title="Create and save a new reusable email template"
-                          >
-                            <Plus className="w-3 h-3" />
-                            <span>Create Template</span>
-                          </button>
+                          {canManageTemplates && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowCreatePreset((v) => !v);
+                                setNewPresetName("");
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[11px] font-bold cursor-pointer flex items-center gap-1"
+                              title="Create and save a new reusable email template"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Create Template</span>
+                            </button>
+                          )}
                         </div>
                       </div>
 

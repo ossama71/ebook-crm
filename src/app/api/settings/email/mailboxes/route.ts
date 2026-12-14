@@ -84,10 +84,12 @@ async function syncPersonaWithMailbox(
   });
 
   const fallbackPseudonym =
-    mailbox.fromName?.trim() ||
     (user.westernPersonaName && user.westernPersonaName !== "Pending Assignment"
       ? user.westernPersonaName
-      : user.realFullName);
+      : null) ||
+    user.realFullName ||
+    mailbox.fromName?.trim() ||
+    "Representative";
 
   await prisma.brandPersona.upsert({
     where: {
@@ -142,7 +144,7 @@ export async function GET() {
         orderBy: [{ brandName: "asc" }, { createdAt: "asc" }],
       }),
       prisma.user.findMany({
-        where: { isActive: true, approvalStatus: "approved" },
+        where: { isActive: true, approvalStatus: "approved", role: { not: "marketer" } },
         select: {
           id: true,
           realFullName: true,
@@ -236,6 +238,12 @@ export async function POST(req: NextRequest) {
       if (!targetUser || !targetUser.isActive || targetUser.approvalStatus !== "approved") {
         return NextResponse.json(
           { success: false, error: "Selected representative is not an active approved user." },
+          { status: 400 }
+        );
+      }
+      if (targetUser.role === "marketer") {
+        return NextResponse.json(
+          { success: false, error: "Marketers cannot be assigned outbound brand email addresses." },
           { status: 400 }
         );
       }
@@ -406,6 +414,12 @@ export async function PATCH(req: NextRequest) {
       if (!targetUser || !targetUser.isActive || targetUser.approvalStatus !== "approved") {
         return NextResponse.json(
           { success: false, error: "Selected representative is not active." },
+          { status: 400 }
+        );
+      }
+      if (targetUser.role === "marketer") {
+        return NextResponse.json(
+          { success: false, error: "Marketers cannot be assigned outbound brand email addresses." },
           { status: 400 }
         );
       }

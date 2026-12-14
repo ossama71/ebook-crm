@@ -67,16 +67,15 @@ export async function POST(request: NextRequest) {
       if (!(await canAccessEmailThread(sessionUser, existingThread))) {
         return NextResponse.json({ success: false, error: "Forbidden: Thread access denied" }, { status: 403 });
       }
-      if (!resolvedBrandId && existingThread.brandId) resolvedBrandId = existingThread.brandId;
-      if (!resolvedBrandName && existingThread.brandName) resolvedBrandName = existingThread.brandName;
+      if (existingThread.brandId) resolvedBrandId = existingThread.brandId;
+      if (existingThread.brandName) resolvedBrandName = existingThread.brandName;
       previousMessageId = existingThread.messages[0]?.messageId || undefined;
     }
 
     if (!resolvedBrandId && resolvedBrandName) {
-      const matchedBrand = await prisma.brand.findFirst({
-        where: { name: resolvedBrandName },
-        select: { id: true, name: true },
-      });
+      const targetNameLower = resolvedBrandName.trim().toLowerCase();
+      const allBrands = await prisma.brand.findMany({ select: { id: true, name: true } });
+      const matchedBrand = allBrands.find((b) => b.name.trim().toLowerCase() === targetNameLower);
       if (matchedBrand) resolvedBrandId = matchedBrand.id;
     }
 
@@ -92,6 +91,13 @@ export async function POST(request: NextRequest) {
       if (b) resolvedBrandName = b.name;
     }
 
+    if (!resolvedBrandId && sessionUser.role !== "owner") {
+      return NextResponse.json(
+        { success: false, error: "A valid Brand selection is required to send emails." },
+        { status: 400 }
+      );
+    }
+
     if (!(await canAccessBrand(sessionUser, resolvedBrandId))) {
       return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
     }
@@ -99,7 +105,7 @@ export async function POST(request: NextRequest) {
     if (leadId) {
       const targetLead = await prisma.lead.findUnique({
         where: { id: String(leadId) },
-        select: { id: true, brandId: true, closerId: true, pipelineStage: true },
+        select: { id: true, brandId: true, closerId: true, pipelineStage: true, emailOptOut: true },
       });
       if (!targetLead) {
         return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
@@ -107,9 +113,35 @@ export async function POST(request: NextRequest) {
       if (!(await canAccessLead(sessionUser, targetLead))) {
         return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
       }
+      if (!isDraft && targetLead.emailOptOut) {
+        return NextResponse.json(
+          { success: false, error: "This lead has unsubscribed from emails (opt-out active)." },
+          { status: 400 }
+        );
+      }
+    } else if (!isDraft && to) {
+      const cleanTo = String(to).trim().toLowerCase();
+      const optOutCandidates = await prisma.lead.findMany({
+        where: {
+          emailAddress: { contains: cleanTo },
+          ...(resolvedBrandId ? { brandId: resolvedBrandId } : {}),
+          emailOptOut: true,
+        },
+        select: { id: true, emailAddress: true },
+        take: 10,
+      });
+      const optOutLead = optOutCandidates.find(
+        (l) => l.emailAddress.trim().toLowerCase() === cleanTo
+      );
+      if (optOutLead) {
+        return NextResponse.json(
+          { success: false, error: "This recipient has unsubscribed from emails for this brand." },
+          { status: 400 }
+        );
+      }
     }
 
-    const finalBrandName = resolvedBrandName || "Publishing Desk";
+    const finalBrandName = resolvedBrandName || "Sales Desk";
 
     // Look up session rep's brand-specific persona & email for this brand
     const { settings, brandAccount, personaAccount } = await getActiveEmailSettings(
@@ -117,26 +149,49 @@ export async function POST(request: NextRequest) {
       sessionUser?.id
     );
 
-    const resolvedFromName =
-      fromName ||
-      personaAccount?.pseudonymName ||
-      (sessionUser?.westernPersonaName && sessionUser.westernPersonaName !== "Pending Assignment"
-        ? sessionUser.westernPersonaName
-        : null) ||
-      brandAccount?.fromName ||
-      settings.defaultFromName;
+    const isOwnerActor = sessionUser.role === "owner";
 
-    const resolvedFromEmail =
-      fromEmail ||
-      personaAccount?.brandEmail ||
-      brandAccount?.fromEmail ||
-      settings.defaultFromEmail;
+    // Strict sender enforcement: non-owners send ONLY from their assigned brand email & pseudonym.
+    if (!isDraft && !isOwnerActor && !personaAccount?.brandEmail) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `No brand email is assigned to your account for ${finalBrandName}. Ask your Company Owner to assign one in Settings → Email Infrastructure.`,
+        },
+        { status: 403 }
+      );
+    }
 
-    const resolvedReplyTo =
-      replyTo ||
-      personaAccount?.brandEmail ||
-      brandAccount?.replyToEmail ||
-      resolvedFromEmail;
+    const resolvedFromName = isOwnerActor
+      ? fromName ||
+        personaAccount?.pseudonymName ||
+        (sessionUser?.westernPersonaName && sessionUser.westernPersonaName !== "Pending Assignment"
+          ? sessionUser.westernPersonaName
+          : null) ||
+        brandAccount?.fromName ||
+        settings.defaultFromName
+      : personaAccount?.pseudonymName ||
+        (sessionUser?.westernPersonaName && sessionUser.westernPersonaName !== "Pending Assignment"
+          ? sessionUser.westernPersonaName
+          : sessionUser.realFullName);
+
+    const resolvedFromEmail = isOwnerActor
+      ? personaAccount?.brandEmail || fromEmail || (brandAccount?.useCustomSmtp ? brandAccount.fromEmail : "") || settings.defaultFromEmail
+      : personaAccount?.brandEmail || "";
+
+    const resolvedReplyTo = isOwnerActor
+      ? personaAccount?.replyToEmail || personaAccount?.brandEmail || replyTo || brandAccount?.replyToEmail || resolvedFromEmail
+      : personaAccount?.replyToEmail || personaAccount?.brandEmail || resolvedFromEmail;
+
+    if (!isDraft && (!resolvedFromEmail || !resolvedFromEmail.includes("@"))) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `No sender email address is assigned for ${finalBrandName}. Assign an email in Settings → Email Infrastructure.`,
+        },
+        { status: 400 }
+      );
+    }
 
     const parsedScheduledDate =
       !isDraft && scheduledFor ? new Date(scheduledFor) : null;
@@ -176,7 +231,7 @@ export async function POST(request: NextRequest) {
         try {
           const cleanPath = a.fileUrl.split("?")[0];
           const safeFile = cleanPath.split("/").pop() || "";
-          if (safeFile) {
+          if (safeFile && /^[a-zA-Z0-9._-]+$/.test(safeFile)) {
             const diskBuf = await readUploadedObject({
               tenantId: sessionUser.tenantId,
               fileName: safeFile,
@@ -196,7 +251,7 @@ export async function POST(request: NextRequest) {
       size: a.size || "File",
       type: a.type,
       fileUrl: a.fileUrl || undefined,
-      ...(isScheduledSend && a.dataUrl ? { dataUrl: a.dataUrl } : {}),
+      ...((isScheduledSend || isDraft) && a.dataUrl ? { dataUrl: a.dataUrl } : {}),
       isOfficial: Boolean(a.isOfficial),
     }));
 
@@ -206,7 +261,7 @@ export async function POST(request: NextRequest) {
         cc: typeof cc === "string" && cc.trim() ? cc.trim() : undefined,
         bcc: typeof bcc === "string" && bcc.trim() ? bcc.trim() : undefined,
         recipientName,
-        subject: subject || "Publishing Proposal",
+        subject: subject || "Follow-up",
         html,
         fromName: resolvedFromName,
         fromEmail: resolvedFromEmail,
@@ -216,6 +271,7 @@ export async function POST(request: NextRequest) {
         senderUserId: sessionUser?.id,
         inReplyTo: previousMessageId,
         trackingMessageId: clientMessageKey,
+        appBaseUrl: (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "").replace(/\/+$/, ""),
         attachments: smtpAttachments.length > 0 ? smtpAttachments : undefined,
       });
 
@@ -242,12 +298,15 @@ export async function POST(request: NextRequest) {
     if (activeThreadId) {
       const currThread = await prisma.emailThread.findUnique({ where: { id: activeThreadId } });
       wasDraftThread = currThread?.folder === "drafts";
+      // Keep active inbox conversations in inbox when replying (only move drafts/scheduled to targetFolder)
+      const nextThreadFolder =
+        !isDraft && !isScheduledSend && currThread?.folder === "inbox" ? "inbox" : targetFolder;
       await prisma.emailThread.update({
         where: { id: activeThreadId },
         data: {
           lastMessageAt: new Date(),
           snippet: stripSnippet,
-          folder: targetFolder,
+          folder: nextThreadFolder,
           unread: false,
           ...(wasDraftThread
             ? {
@@ -332,11 +391,27 @@ export async function POST(request: NextRequest) {
       try {
         let resolvedLeadId = leadId || null;
         if (!resolvedLeadId && to) {
-          const matchedLead = await prisma.lead.findFirst({
-            where: { emailAddress: to.trim().toLowerCase() },
-            select: { id: true },
+          const cleanTo = to.trim().toLowerCase();
+          const leadCandidates = await prisma.lead.findMany({
+            where: {
+              emailAddress: { contains: cleanTo },
+              ...(resolvedBrandId ? { brandId: resolvedBrandId } : {}),
+            },
+            select: { id: true, emailAddress: true },
+            take: 10,
           });
-          if (matchedLead) resolvedLeadId = matchedLead.id;
+          const matchedLead = leadCandidates.find(
+            (l) => l.emailAddress.trim().toLowerCase() === cleanTo
+          );
+          if (matchedLead) {
+            resolvedLeadId = matchedLead.id;
+            await prisma.emailThread
+              .update({
+                where: { id: activeThreadId },
+                data: { leadId: resolvedLeadId },
+              })
+              .catch(() => {});
+          }
         }
         if (resolvedLeadId) {
           const attr = await resolveStructuredAttribution({
@@ -350,7 +425,7 @@ export async function POST(request: NextRequest) {
             type: "email_sent",
             direction: "outbound",
             channel: "Email",
-            summary: `Email Sent: ${subject || "Publishing Proposal"}`,
+            summary: `Email Sent: ${subject || "Follow-up"}`,
             details: stripSnippet || null,
             outcome: `Delivered (${resolvedFromEmail})`,
             brandId: attr.brandId,

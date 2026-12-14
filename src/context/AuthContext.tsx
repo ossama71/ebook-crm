@@ -544,28 +544,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  // Get active pseudonym for a specific brand
+  // Get active persona strictly for a specific brand (never borrow another brand's email or pseudonym)
   const getPersonaForBrand = (brandId: string): BrandPersona | null => {
-    if (!currentUser) return null;
+    if (!currentUser || !brandId) return null;
     const personas = currentUser.brandPersonas || [];
-    const match = personas.find(p => p.brandId === brandId);
-    if (match) return match;
-
-    // Fallback to default persona or primary persona
-    const defaultP = personas.find(p => p.isDefault) || personas[0];
-    if (defaultP) return defaultP;
-
-    // Fallback constructed from user's persona settings
-    return {
-      id: "fallback-persona",
-      userId: currentUser.id,
-      brandId,
-      pseudonymName: currentUser.westernPersonaName || currentUser.realFullName,
-      pseudonymTitle: currentUser.westernPersonaTitle || "Publishing Specialist",
-      virtualPhoneDid: currentUser.virtualPhoneDid,
-      brandEmail: currentUser.brandEmail,
-      isDefault: true,
-    };
+    return personas.find((p) => p.brandId === brandId) || null;
   };
 
   // Save/Update brand pseudonym in Settings

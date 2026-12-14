@@ -37,6 +37,23 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "SMTP Host is required" }, { status: 400 });
     }
 
+    const cleanHost = String(host).trim().toLowerCase();
+    const isPrivateOrLocal =
+      cleanHost === "localhost" ||
+      cleanHost === "127.0.0.1" ||
+      cleanHost === "::1" ||
+      cleanHost === "0.0.0.0" ||
+      cleanHost.startsWith("169.254.") ||
+      cleanHost.startsWith("10.") ||
+      cleanHost.startsWith("192.168.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(cleanHost);
+    if (isPrivateOrLocal && process.env.ALLOW_PRIVATE_SMTP !== "true") {
+      return NextResponse.json(
+        { success: false, error: "Private or loopback SMTP hosts are not permitted." },
+        { status: 400 }
+      );
+    }
+
     let resolvedPassword = typeof password === "string" ? password : "";
     if (!resolvedPassword || /^•+$/.test(resolvedPassword)) {
       if (mailboxId) {
@@ -49,6 +66,11 @@ export async function POST(request: NextRequest) {
           .findUnique({ where: { brandId: String(brandId) }, select: { smtpPassword: true } })
           .catch(() => null);
         resolvedPassword = ba?.smtpPassword || "";
+      } else {
+        const gs = await prisma.emailSettings
+          .findUnique({ where: { id: "global-email-settings" }, select: { smtpPassword: true } })
+          .catch(() => null);
+        resolvedPassword = gs?.smtpPassword || "";
       }
     }
 

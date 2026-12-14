@@ -22,7 +22,11 @@ export function MyBrandPersonasTab() {
 
   // Determine brands allowed for this user
   const assignedBrands = brands.filter(
-    b => isOwner || (currentUser?.assignedBrandIds && currentUser.assignedBrandIds.includes(b.id))
+    (b) =>
+      isOwner ||
+      b.id === currentUser?.assignedBrandId ||
+      Boolean(currentUser?.assignedBrandIds?.includes(b.id)) ||
+      Boolean(currentUser?.leadAssignedBrandIds?.includes(b.id))
   );
 
   // Form states keyed by brandId
@@ -43,33 +47,32 @@ export function MyBrandPersonasTab() {
   const [savedSuccessId, setSavedSuccessId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Initialize form data from existing personas (emails & SMTP reflect Owner assignment)
+  // Initialize form data per brand without clobbering unsaved edits on other brand cards
   useEffect(() => {
-    if (currentUser) {
-      const initial: Record<
-        string,
-        {
-          pseudonymName: string;
-          pseudonymTitle: string;
-          virtualPhoneDid: string;
-          assignedBrandEmail: string;
-          useCustomSmtp: boolean;
-        }
-      > = {};
-
-      assignedBrands.forEach(brand => {
+    if (!currentUser) return;
+    const safeDefaultName =
+      currentUser.westernPersonaName && currentUser.westernPersonaName !== "Pending Assignment"
+        ? currentUser.westernPersonaName
+        : "";
+    setFormData((prev) => {
+      const next = { ...prev };
+      for (const brand of assignedBrands) {
         const existing = getPersonaForBrand(brand.id);
-        initial[brand.id] = {
-          pseudonymName: existing?.pseudonymName || currentUser.westernPersonaName || "",
-          pseudonymTitle: existing?.pseudonymTitle || currentUser.westernPersonaTitle || "Senior Acquisitions Editor",
-          virtualPhoneDid: existing?.virtualPhoneDid || currentUser.virtualPhoneDid || "",
+        const prior = prev[brand.id];
+        next[brand.id] = {
+          pseudonymName: prior ? prior.pseudonymName : existing?.pseudonymName || safeDefaultName,
+          pseudonymTitle:
+            prior
+              ? prior.pseudonymTitle
+              : existing?.pseudonymTitle || currentUser.westernPersonaTitle || "Senior Acquisitions Specialist",
+          virtualPhoneDid: prior ? prior.virtualPhoneDid : existing?.virtualPhoneDid || currentUser.virtualPhoneDid || "",
           assignedBrandEmail: existing?.brandEmail || "",
           useCustomSmtp: Boolean(existing?.useCustomSmtp),
         };
-      });
-
-      setFormData(initial);
-    }
+      }
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser, brands]);
 
   const handleChange = (
@@ -282,13 +285,15 @@ export function MyBrandPersonasTab() {
                       <div className="flex items-center gap-2 text-slate-700 font-semibold">
                         <Server className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                         <span>
-                          {data.useCustomSmtp
+                          {!data.assignedBrandEmail
+                            ? "No Outbound Email Assigned"
+                            : data.useCustomSmtp
                             ? "Dedicated Mailbox SMTP Active"
-                            : "Using Brand / Agency SMTP Relay"}
+                            : "Using Brand SMTP Relay"}
                         </span>
                       </div>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600">
-                        {data.assignedBrandEmail ? "Ready" : "Pending"}
+                        {data.assignedBrandEmail ? (data.useCustomSmtp ? "Dedicated" : "Relay") : "Unassigned"}
                       </span>
                     </div>
                   </div>

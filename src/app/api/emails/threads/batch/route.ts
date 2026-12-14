@@ -10,12 +10,33 @@ export async function POST(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role === "marketer") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
 
     const body = await request.json();
     const { threadIds, action, folder } = body;
 
     if (!Array.isArray(threadIds) || threadIds.length === 0) {
       return NextResponse.json({ success: false, error: "threadIds array is required" }, { status: 400 });
+    }
+
+    const allowedActions = new Set([
+      "mark_read",
+      "mark_unread",
+      "flag",
+      "unflag",
+      "move_folder",
+      "delete",
+      "permanent_delete",
+    ]);
+    if (!allowedActions.has(String(action))) {
+      return NextResponse.json({ success: false, error: "Invalid batch action" }, { status: 400 });
+    }
+
+    const allowedFolders = new Set(["inbox", "sent", "drafts", "scheduled", "archive", "trash", "junk"]);
+    if (action === "move_folder" && (!folder || !allowedFolders.has(String(folder)))) {
+      return NextResponse.json({ success: false, error: "Valid target folder is required" }, { status: 400 });
     }
 
     if (action === "permanent_delete" && sessionUser.role !== "owner") {
@@ -27,7 +48,7 @@ export async function POST(request: NextRequest) {
 
     const candidateThreads = await prisma.emailThread.findMany({
       where: { id: { in: threadIds.map(String) } },
-      select: { id: true, brandId: true, brandName: true, leadId: true },
+      select: { id: true, brandId: true, brandName: true, leadId: true, closerPersona: true },
     });
 
     const authorizedIds: string[] = [];
@@ -76,7 +97,7 @@ export async function POST(request: NextRequest) {
       });
     } else if (action === "permanent_delete") {
       await prisma.emailThread.deleteMany({
-        where: { id: { in: authorizedIds } },
+        where: { id: { in: authorizedIds }, folder: "trash" },
       });
     }
 

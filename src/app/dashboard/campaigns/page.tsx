@@ -75,18 +75,19 @@ function getChannelBadge(channel: string) {
 
 function computeCampaignAnalytics(camp: OutreachCampaignItem) {
   const ex = camp.executions || [];
-  const totalLogs = ex.filter((e) => e.status !== "skipped").length || camp.executedCount;
+  const validSentLogs = ex.filter(
+    (e) => e.status !== "skipped" && e.status !== "failed" && e.status !== "unsubscribed"
+  );
+  const totalLogs = Math.max(camp.executedCount || 0, validSentLogs.length);
   const accepted = ex.filter((e) => /accepted/i.test(e.outcome || "")).length;
-  const callbacks = ex.filter((e) => /call me later|callback/i.test(e.outcome || "")).length;
-  const declined = ex.filter((e) => /declined|rejected|dnc/i.test(e.outcome || "")).length;
+  const callbacks = ex.filter((e) => /call me later|callback|call back/i.test(e.outcome || "")).length;
+  const declined = ex.filter((e) => /declined|rejected|not interested|opted out|\bdnc\b/i.test(e.outcome || "")).length;
   const noAns = ex.filter((e) => /no answer|voicemail|busy/i.test(e.outcome || "")).length;
   const durations = ex.map((e) => e.durationSec).filter((d): d is number => typeof d === "number" && d > 0);
   const avgDurationSec = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : 0;
 
   const openedCount = ex.filter((e) => Boolean(e.openedAt)).length;
   const clickedCount = ex.filter((e) => Boolean(e.clickedAt)).length;
-  const varACount = ex.filter((e) => (e.variant || "A") === "A" && e.status !== "skipped").length;
-  const varBCount = ex.filter((e) => e.variant === "B" && e.status !== "skipped").length;
 
   return {
     totalLogs,
@@ -99,8 +100,6 @@ function computeCampaignAnalytics(camp: OutreachCampaignItem) {
     clickedCount,
     openRatePct: totalLogs > 0 ? Math.round((openedCount / totalLogs) * 100) : 0,
     clickRatePct: totalLogs > 0 ? Math.round((clickedCount / totalLogs) * 100) : 0,
-    varACount,
-    varBCount,
   };
 }
 
@@ -1162,11 +1161,11 @@ export default function CampaignsPage() {
                               <>
                                 <div className="text-center">
                                   <span className="font-black text-sky-700 block">{camp.connectedOrDeliveredCount}</span>
-                                  <span className="text-[9px] text-slate-400 uppercase font-bold">Queued</span>
+                                  <span className="text-[9px] text-slate-400 uppercase font-bold">Delivered</span>
                                 </div>
                                 <div className="text-center">
                                   <span className="font-black text-indigo-700 block">{camp.repliedOrPositiveCount}</span>
-                                  <span className="text-[9px] text-slate-400 uppercase font-bold">Clicks/Pos</span>
+                                  <span className="text-[9px] text-slate-400 uppercase font-bold">Replies/Pos</span>
                                 </div>
                               </>
                             )}
@@ -1295,17 +1294,14 @@ export default function CampaignsPage() {
                                     <p className="text-[11px] text-slate-600 whitespace-pre-wrap">
                                       {camp.config?.body}
                                     </p>
-                                    {camp.config?.enableAbTest && (
-                                      <div className="text-[10px] font-semibold text-indigo-700 pt-1">
-                                        A/B Split Stats: Var A ({stats.varACount} sent) &bull; Var B ({stats.varBCount} sent)
-                                      </div>
-                                    )}
                                   </>
                                 )
                               )}
                               {camp.channel === "text" && (
                                 <p className="text-[11px] text-slate-700 whitespace-pre-wrap">
-                                  {camp.config?.messageTemplate}
+                                  {Array.isArray(camp.config?.smsMessages) && camp.config.smsMessages.length > 0
+                                    ? camp.config.smsMessages.join(" • ")
+                                    : camp.config?.messageTemplate}
                                 </p>
                               )}
                               {camp.channel === "call" && (
@@ -1380,7 +1376,7 @@ export default function CampaignsPage() {
                                       <span className="text-[10px] text-slate-400">
                                         {allLeads.find((l) => l.id === ex.leadId)?.brandName ||
                                           brands.find((b) => b.id === camp.brandId)?.name ||
-                                          "Publishing Desk"}{" "}
+                                          "General"}{" "}
                                         &bull; By {ex.actorName}
                                       </span>
                                     </div>

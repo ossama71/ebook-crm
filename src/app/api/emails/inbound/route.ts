@@ -11,6 +11,33 @@ function extractPureEmail(raw: string): string {
   return (m ? m[1] : raw).trim().toLowerCase();
 }
 
+function extractRecipientEmails(rawTo: unknown): string[] {
+  if (!rawTo) return [];
+  if (Array.isArray(rawTo)) {
+    return rawTo.flatMap((entry) => extractRecipientEmails(entry));
+  }
+  if (typeof rawTo === "object" && (rawTo as any).email) {
+    const email = extractPureEmail(String((rawTo as any).email));
+    return email ? [email] : [];
+  }
+  if (typeof rawTo === "string") {
+    return rawTo
+      .split(",")
+      .map((part) => extractPureEmail(part))
+      .filter((email) => email.includes("@"));
+  }
+  return [];
+}
+
+function sanitizeInboundHtml(rawHtml: string): string {
+  return rawHtml
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+    .replace(/<(iframe|object|embed|form)\b[^<]*(?:(?!<\/\1>)<[^<]*)*<\/\1>/gi, "")
+    .replace(/<(iframe|object|embed|meta|base)\b[^>]*\/?>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript\s*:/gi, "blocked:");
+}
+
 export async function POST(request: NextRequest) {
   try {
     return await withResolvedTenant(request, async () => {
@@ -22,7 +49,10 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-webhook-secret") ||
       request.nextUrl.searchParams.get("secret");
 
-    if (settings?.inboundWebhookSecret) {
+    if (
+      settings?.inboundWebhookSecret &&
+      settings.inboundWebhookSecret !== "sec_inbound_omnicrm_2026"
+    ) {
       if (!providedSecret || providedSecret !== settings.inboundWebhookSecret) {
         return NextResponse.json({ success: false, error: "Invalid webhook secret" }, { status: 401 });
       }
@@ -30,7 +60,7 @@ export async function POST(request: NextRequest) {
       const sessionUser = await getSessionUser();
       if (!sessionUser || sessionUser.role !== "owner") {
         return NextResponse.json(
-          { success: false, error: "Inbound webhook secret is not configured." },
+          { success: false, error: "Inbound webhook secret must be generated in Settings → Email Infrastructure before accepting external webhooks." },
           { status: 403 }
         );
       }
@@ -39,82 +69,99 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { from, to, subject, html, text } = body;
 
-    if (!from || (!html && !text)) {
-      return NextResponse.json({ success: false, error: "Missing required inbound fields" }, { status: 400 });
+    const rawFrom = typeof from === "string" ? from : `${from?.name || ""} <${from?.email || ""}>`;
+    const senderEmail = extractPureEmail(typeof from === "string" ? from : String(from?.email || ""));
+    if (!senderEmail || !senderEmail.includes("@") || (!html && !text)) {
+      return NextResponse.json({ success: false, error: "Missing valid sender email or message content" }, { status: 400 });
     }
 
-    const rawFrom = typeof from === "string" ? from : `${from.name || ""} <${from.email || ""}>`;
-    const senderEmail = extractPureEmail(typeof from === "string" ? from : from.email || "");
     const senderName =
-      typeof from === "object" && from.name
-        ? from.name
+      typeof from === "object" && from?.name
+        ? String(from.name).trim()
         : rawFrom.split("<")[0].replace(/"/g, "").trim() || senderEmail;
-    const recipientEmail = extractPureEmail(
-      typeof to === "string" ? to : Array.isArray(to) ? to[0] || "" : to?.email || ""
-    );
+    const recipientEmails = extractRecipientEmails(to);
+    const recipientEmail = recipientEmails[0] || "";
 
-    const bodyContent = html || `<p>${String(text).replace(/\n/g, "<br/>")}</p>`;
-    const snippet = (text || html.replace(/<[^>]*>/g, "")).trim().slice(0, 140);
+    const rawHtmlStr = typeof html === "string" ? html : "";
+    const rawTextStr = typeof text === "string" ? text : "";
+    const bodyContent = rawHtmlStr
+      ? sanitizeInboundHtml(rawHtmlStr)
+      : `<p>${rawTextStr.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c] || c)).replace(/\n/g, "<br/>")}</p>`;
+    const snippet = (rawTextStr || rawHtmlStr.replace(/<[^>]*>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 140);
 
     // Match brand & rep persona from recipient address (`to`)
     let matchedBrandId: string | null = null;
-    let matchedBrandName = "Publishing Desk";
+    let matchedBrandName = "Sales Desk";
     let matchedPersona = "Acquisitions Team";
 
-    if (recipientEmail) {
-      const personaMatch = await prisma.brandPersona.findFirst({
-        where: { brandEmail: recipientEmail },
-        include: { brand: true },
-      });
-      if (personaMatch) {
-        matchedBrandId = personaMatch.brandId;
-        matchedBrandName = personaMatch.brand.name;
-        matchedPersona = personaMatch.pseudonymName;
-      } else {
-        const mailboxMatch = await prisma.brandMailbox
-          .findFirst({
-            where: { email: recipientEmail, isActive: true },
-            include: { brand: true },
-          })
-          .catch(() => null);
+    if (recipientEmails.length > 0) {
+      const [allPersonas, allMailboxes, allBrandAccounts, allBrands] = await Promise.all([
+        prisma.brandPersona.findMany({ include: { brand: true } }).catch(() => []),
+        prisma.brandMailbox.findMany({ where: { isActive: true }, include: { brand: true } }).catch(() => []),
+        prisma.brandEmailAccount.findMany().catch(() => []),
+        prisma.brand.findMany().catch(() => []),
+      ]);
+
+      for (const rEmail of recipientEmails) {
+        const personaMatch = allPersonas.find(
+          (p) => (p.brandEmail || "").trim().toLowerCase() === rEmail
+        );
+        if (personaMatch) {
+          matchedBrandId = personaMatch.brandId;
+          matchedBrandName = personaMatch.brand.name;
+          matchedPersona = personaMatch.pseudonymName;
+          break;
+        }
+
+        const mailboxMatch = allMailboxes.find(
+          (m) => m.email.trim().toLowerCase() === rEmail
+        );
         if (mailboxMatch) {
           matchedBrandId = mailboxMatch.brandId;
           matchedBrandName = mailboxMatch.brand?.name || mailboxMatch.brandName;
           matchedPersona = mailboxMatch.fromName;
-        } else {
-          const brandAccMatch = await prisma.brandEmailAccount.findFirst({
-            where: { OR: [{ fromEmail: recipientEmail }, { replyToEmail: recipientEmail }] },
-          });
-          if (brandAccMatch) {
-            matchedBrandId = brandAccMatch.brandId;
-            matchedBrandName = brandAccMatch.brandName;
-            matchedPersona = brandAccMatch.fromName;
-          } else {
-            const brandMatch = await prisma.brand.findFirst({
-              where: {
-                OR: [
-                  { officialSupportEmail: recipientEmail },
-                  { officialContractsEmail: recipientEmail },
-                ],
-              },
-            });
-            if (brandMatch) {
-              matchedBrandId = brandMatch.id;
-              matchedBrandName = brandMatch.name;
-            }
-          }
+          break;
+        }
+
+        const brandAccMatch = allBrandAccounts.find(
+          (a) =>
+            a.fromEmail.trim().toLowerCase() === rEmail ||
+            (a.replyToEmail || "").trim().toLowerCase() === rEmail
+        );
+        if (brandAccMatch) {
+          matchedBrandId = brandAccMatch.brandId;
+          matchedBrandName = brandAccMatch.brandName;
+          matchedPersona = brandAccMatch.fromName;
+          break;
+        }
+
+        const brandMatch = allBrands.find(
+          (b) =>
+            (b.officialSupportEmail || "").trim().toLowerCase() === rEmail ||
+            (b.officialContractsEmail || "").trim().toLowerCase() === rEmail
+        );
+        if (brandMatch) {
+          matchedBrandId = brandMatch.id;
+          matchedBrandName = brandMatch.name;
+          break;
         }
       }
     }
 
-    // Match lead by sender email (and brand if resolved)
-    const matchedLead = await prisma.lead.findFirst({
+    // Match lead by exact case-insensitive sender email (and brand if resolved)
+    const leadCandidates = await prisma.lead.findMany({
       where: {
-        emailAddress: senderEmail,
+        emailAddress: { contains: senderEmail },
         ...(matchedBrandId ? { brandId: matchedBrandId } : {}),
       },
       orderBy: { updatedAt: "desc" },
+      take: 10,
     });
+    const matchedLead =
+      leadCandidates.find((l) => l.emailAddress.trim().toLowerCase() === senderEmail) || null;
 
     if (matchedLead) {
       if (!matchedBrandId && matchedLead.brandId) matchedBrandId = matchedLead.brandId;
@@ -122,14 +169,17 @@ export async function POST(request: NextRequest) {
       matchedPersona = matchedLead.closerPersona || matchedPersona;
     }
 
-    // Find existing thread by authorEmail + brand
-    let thread = await prisma.emailThread.findFirst({
+    // Find existing thread by exact case-insensitive authorEmail + brand
+    const threadCandidates = await prisma.emailThread.findMany({
       where: {
         authorEmail: { contains: senderEmail },
         ...(matchedBrandId ? { brandId: matchedBrandId } : {}),
       },
       orderBy: { lastMessageAt: "desc" },
+      take: 10,
     });
+    let thread =
+      threadCandidates.find((t) => t.authorEmail.trim().toLowerCase() === senderEmail) || null;
 
     if (!thread) {
       thread = await prisma.emailThread.create({
@@ -140,7 +190,7 @@ export async function POST(request: NextRequest) {
           brandName: matchedBrandName,
           closerPersona: matchedPersona,
           leadId: matchedLead?.id || null,
-          subject: subject || "Inbound Author Message",
+          subject: subject || "Inbound Message",
           snippet,
           folder: "inbox",
           unread: true,
@@ -165,7 +215,7 @@ export async function POST(request: NextRequest) {
         senderName,
         senderEmail,
         recipientName: thread.closerPersona,
-        recipientEmail: recipientEmail || "publishing@apexpublishers.com",
+        recipientEmail: recipientEmail || matchedBrandName,
         subject: subject || thread.subject,
         bodyHtml: bodyContent,
         status: "delivered",
@@ -197,11 +247,26 @@ export async function POST(request: NextRequest) {
         occurredAt: new Date(),
       });
 
-      // Mark latest sent campaign log for this lead as replied
-      await prisma.campaignExecutionLog.updateMany({
-        where: { leadId: resolvedLeadId, channel: "email", status: "sent" },
-        data: { status: "replied", outcome: "Inbound Reply Received" },
+      // Mark open campaign email logs for this lead as replied and increment campaign reply counts
+      const pendingLogs = await prisma.campaignExecutionLog.findMany({
+        where: { leadId: resolvedLeadId, channel: "email", status: { in: ["sent", "delivered"] } },
+        select: { id: true, campaignId: true },
       });
+      if (pendingLogs.length > 0) {
+        await prisma.campaignExecutionLog.updateMany({
+          where: { id: { in: pendingLogs.map((l) => l.id) } },
+          data: { status: "replied", outcome: "Inbound Reply Received" },
+        });
+        const uniqueCampaignIds = Array.from(new Set(pendingLogs.map((l) => l.campaignId)));
+        for (const cid of uniqueCampaignIds) {
+          await prisma.outreachCampaign
+            .update({
+              where: { id: cid },
+              data: { repliedOrPositiveCount: { increment: 1 } },
+            })
+            .catch(() => {});
+        }
+      }
 
       try {
         const { createOrUpdateNotification } = await import("@/lib/notifications");

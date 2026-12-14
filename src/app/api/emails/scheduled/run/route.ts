@@ -5,16 +5,18 @@ import { sendEmail } from "@/lib/email";
 import { getSessionUser } from "@/lib/auth";
 import { canAccessEmailThread } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
+import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
 import { readUploadedObject } from "@/lib/objectStorage";
 import { listActiveTenantIds, withResolvedTenant } from "@/lib/tenantRequest";
 
-const INTERNAL_CRON_SECRET = process.env.JWT_SECRET || "omnipublish-internal-cron";
+const INTERNAL_CRON_SECRET = process.env.INTERNAL_CRON_SECRET || process.env.JWT_SECRET || "";
 
-async function dispatchDueMessages(targetThreadId?: string) {
+async function dispatchDueMessages(targetThreadId?: string, allowRetryFailed = false) {
   const now = new Date();
+  const statusFilter = allowRetryFailed && targetThreadId ? { in: ["queued", "failed"] } : "queued";
   const whereClause: any = targetThreadId
-    ? { threadId: targetThreadId, status: "queued" }
+    ? { threadId: targetThreadId, status: statusFilter }
     : { status: "queued", scheduledFor: { lte: now } };
 
   const dueMessages = await prisma.emailMessage.findMany({
@@ -28,6 +30,13 @@ async function dispatchDueMessages(targetThreadId?: string) {
   let failed = 0;
 
   for (const msg of dueMessages) {
+    // Atomic claim to avoid double-sending when cron tick and manual trigger overlap
+    const claim = await prisma.emailMessage.updateMany({
+      where: { id: msg.id, status: allowRetryFailed && targetThreadId ? { in: ["queued", "failed"] } : "queued" },
+      data: { status: "sending" },
+    });
+    if (claim.count === 0) continue;
+
     let meta: any = {};
     if (msg.scheduledMetaJson) {
       try {
@@ -53,8 +62,10 @@ async function dispatchDueMessages(targetThreadId?: string) {
       } else if (typeof a.fileUrl === "string" && a.fileUrl.includes("/uploads/")) {
         try {
           const safeFile = path.basename(a.fileUrl.split("?")[0]);
-          const buf = await readUploadedObject({ fileName: safeFile });
-          smtpAttachments.push({ filename, content: buf, contentType: a.type || undefined });
+          if (safeFile && /^[a-zA-Z0-9._-]+$/.test(safeFile)) {
+            const buf = await readUploadedObject({ tenantId: meta.tenantId, fileName: safeFile });
+            smtpAttachments.push({ filename, content: buf, contentType: a.type || undefined });
+          }
         } catch {}
       }
     }
@@ -102,23 +113,45 @@ async function dispatchDueMessages(targetThreadId?: string) {
         data: { folder: "sent", lastMessageAt: new Date() },
       });
 
-      const resolvedLeadId = msg.thread.leadId;
+      const resolvedLeadId =
+        msg.thread.leadId ||
+        (
+          await prisma.lead
+            .findMany({
+              where: {
+                ...(msg.thread.brandId ? { brandId: msg.thread.brandId } : {}),
+                emailAddress: { contains: msg.recipientEmail.trim().toLowerCase() },
+              },
+              select: { id: true, emailAddress: true },
+              take: 10,
+            })
+            .catch(() => [])
+        ).find(
+          (l) => l.emailAddress.trim().toLowerCase() === msg.recipientEmail.trim().toLowerCase()
+        )?.id ||
+        null;
+
       if (resolvedLeadId) {
-        await prisma.leadInteraction.create({
-          data: {
-            leadId: resolvedLeadId,
-            type: "email_sent",
-            direction: "outbound",
-            channel: "Email",
-            summary: `Scheduled Email Sent: ${msg.subject}`,
-            details: msg.thread.snippet || null,
-            outcome: `Delivered (${meta.fromEmail || msg.senderEmail})`,
-            brandId: msg.thread.brandId || null,
-            brandName: msg.thread.brandName || null,
-            pseudonym: msg.senderName || msg.thread.closerPersona || null,
-            actorName: meta.actorName || msg.senderName,
-            occurredAt: new Date(),
-          },
+        const attr = await resolveStructuredAttribution({
+          userId: meta.senderUserId,
+          brandId: meta.brandId || msg.thread.brandId,
+          brandName: meta.brandName || msg.thread.brandName,
+          explicitPersona: meta.fromName || msg.senderName || msg.thread.closerPersona,
+        });
+        await recordLeadInteraction({
+          leadId: resolvedLeadId,
+          type: "email_sent",
+          direction: "outbound",
+          channel: "Email",
+          summary: `Scheduled Email Sent: ${msg.subject}`,
+          details: msg.thread.snippet || null,
+          outcome: `Delivered (${meta.fromEmail || msg.senderEmail})`,
+          brandId: attr.brandId,
+          brandName: attr.brandName || msg.thread.brandName || null,
+          repRealName: attr.repRealName,
+          pseudonym: attr.pseudonym || msg.senderName || msg.thread.closerPersona || null,
+          actorName: attr.actorName || meta.actorName || msg.senderName,
+          occurredAt: new Date(),
         });
         try {
           wsHub.broadcastToRoom("reps_floor", "lead:updated", { leadId: resolvedLeadId });
@@ -142,7 +175,7 @@ async function dispatchDueMessages(targetThreadId?: string) {
 export async function GET(request: NextRequest) {
   try {
     const headerSecret = request.headers.get("x-internal-cron-secret");
-    const isInternalCron = Boolean(headerSecret && headerSecret === INTERNAL_CRON_SECRET);
+    const isInternalCron = Boolean(INTERNAL_CRON_SECRET && headerSecret && headerSecret === INTERNAL_CRON_SECRET);
     let targetTenantIds: string[] = [];
 
     if (isInternalCron) {
@@ -151,6 +184,9 @@ export async function GET(request: NextRequest) {
       const sessionUser = await getSessionUser();
       if (!sessionUser) {
         return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+      }
+      if (sessionUser.role === "marketer") {
+        return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
       }
       targetTenantIds = [sessionUser.tenantId || "omni-tenant-01"];
     }
@@ -182,15 +218,25 @@ export async function POST(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role === "marketer") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
 
     const body = await request.json().catch(() => ({}));
     const { threadId, action } = body;
 
     return await withResolvedTenant(sessionUser.tenantId || "omni-tenant-01", async () => {
+      if (action === "cancel" && !threadId) {
+        return NextResponse.json(
+          { success: false, error: "threadId is required to cancel a scheduled email." },
+          { status: 400 }
+        );
+      }
+
       if (threadId) {
         const targetThread = await prisma.emailThread.findUnique({
           where: { id: String(threadId) },
-          select: { id: true, brandId: true, brandName: true, leadId: true },
+          select: { id: true, brandId: true, brandName: true, leadId: true, closerPersona: true },
         });
         if (!targetThread) {
           return NextResponse.json({ success: false, error: "Thread not found" }, { status: 404 });
@@ -207,17 +253,17 @@ export async function POST(request: NextRequest) {
 
       if (action === "cancel" && threadId) {
         await prisma.emailMessage.updateMany({
-          where: { threadId, status: "queued" },
+          where: { threadId: String(threadId), status: { in: ["queued", "failed"] } },
           data: { status: "draft", scheduledFor: null, scheduledMetaJson: null },
         });
         await prisma.emailThread.update({
-          where: { id: threadId },
+          where: { id: String(threadId) },
           data: { folder: "drafts", lastMessageAt: new Date() },
         });
         return NextResponse.json({ success: true, cancelled: true });
       }
 
-      const summary = await dispatchDueMessages(threadId || undefined);
+      const summary = await dispatchDueMessages(threadId ? String(threadId) : undefined, Boolean(threadId));
       return NextResponse.json({ success: true, ...summary });
     });
   } catch (error) {

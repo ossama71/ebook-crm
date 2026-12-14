@@ -177,16 +177,27 @@ export async function POST(req: NextRequest) {
     const tenantId = sessionUser.tenantId || "omni-tenant-01";
 
     // Only Company Owners may assign, change, or remove Brand Emails & SMTP credentials
+    const nextIsDefault =
+      typeof isDefault === "boolean" ? isDefault : existingPersona?.isDefault ?? false;
+
     if (!isOwnerActor) {
       const safePseudonym = pseudonymName.trim();
       const safeTitle = pseudonymTitle.trim();
+      if (nextIsDefault) {
+        await prisma.brandPersona
+          .updateMany({
+            where: { userId: dbUser.id, brandId: { not: brandId } },
+            data: { isDefault: false },
+          })
+          .catch(() => {});
+      }
       const persona = await prisma.brandPersona.upsert({
         where: { userId_brandId: { userId: dbUser.id, brandId } },
         update: {
           pseudonymName: safePseudonym,
           pseudonymTitle: safeTitle,
           virtualPhoneDid: virtualPhoneDid?.trim() || null,
-          isDefault: Boolean(isDefault),
+          isDefault: nextIsDefault,
         },
         create: {
           userId: dbUser.id,
@@ -195,7 +206,7 @@ export async function POST(req: NextRequest) {
           pseudonymTitle: safeTitle,
           virtualPhoneDid: virtualPhoneDid?.trim() || null,
           brandEmail: existingPersona?.brandEmail || null,
-          isDefault: Boolean(isDefault),
+          isDefault: nextIsDefault,
         },
         include: {
           brand: { select: { id: true, name: true, primaryColor: true, defaultDomain: true } },
@@ -270,6 +281,7 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+      const previousOwnerId = selectedMailbox.assignedUserId;
       await prisma.brandMailbox.updateMany({
         where: { brandId, assignedUserId: dbUser.id, id: { not: selectedMailbox.id } },
         data: { assignedUserId: null },
@@ -278,6 +290,23 @@ export async function POST(req: NextRequest) {
         where: { id: selectedMailbox.id },
         data: { assignedUserId: dbUser.id },
       });
+      if (previousOwnerId && previousOwnerId !== dbUser.id) {
+        await prisma.brandPersona
+          .updateMany({
+            where: { userId: previousOwnerId, brandId },
+            data: {
+              brandEmail: null,
+              useCustomSmtp: false,
+              smtpHost: null,
+              smtpPort: null,
+              smtpEncryption: "starttls",
+              smtpUsername: null,
+              smtpPassword: null,
+            },
+          })
+          .catch(() => {});
+        invalidateSessionUserCache(tenantId, previousOwnerId);
+      }
       resolvedEmail = selectedMailbox.email;
       resolvedSmtp = {
         useCustomSmtp: selectedMailbox.useCustomSmtp,
@@ -326,6 +355,14 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      const existingMailboxForEmail = await prisma.brandMailbox
+        .findUnique({
+          where: { brandId_email: { brandId, email: resolvedEmail } },
+          select: { assignedUserId: true },
+        })
+        .catch(() => null);
+      const previousOwnerId = existingMailboxForEmail?.assignedUserId;
+
       const mb = await prisma.brandMailbox.upsert({
         where: { brandId_email: { brandId, email: resolvedEmail } },
         update: {
@@ -357,6 +394,23 @@ export async function POST(req: NextRequest) {
         where: { brandId, assignedUserId: dbUser.id, id: { not: mb.id } },
         data: { assignedUserId: null },
       });
+      if (previousOwnerId && previousOwnerId !== dbUser.id) {
+        await prisma.brandPersona
+          .updateMany({
+            where: { userId: previousOwnerId, brandId },
+            data: {
+              brandEmail: null,
+              useCustomSmtp: false,
+              smtpHost: null,
+              smtpPort: null,
+              smtpEncryption: "starttls",
+              smtpUsername: null,
+              smtpPassword: null,
+            },
+          })
+          .catch(() => {});
+        invalidateSessionUserCache(tenantId, previousOwnerId);
+      }
     } else {
       await prisma.brandMailbox
         .updateMany({
@@ -371,6 +425,15 @@ export async function POST(req: NextRequest) {
       resolvedSmtp.smtpPassword = null;
     }
 
+    if (nextIsDefault) {
+      await prisma.brandPersona
+        .updateMany({
+          where: { userId: dbUser.id, brandId: { not: brandId } },
+          data: { isDefault: false },
+        })
+        .catch(() => {});
+    }
+
     const persona = await prisma.brandPersona.upsert({
       where: {
         userId_brandId: {
@@ -383,7 +446,7 @@ export async function POST(req: NextRequest) {
         pseudonymTitle: pseudonymTitle.trim(),
         virtualPhoneDid: virtualPhoneDid?.trim() || null,
         brandEmail: resolvedEmail,
-        isDefault: Boolean(isDefault),
+        isDefault: nextIsDefault,
         useCustomSmtp: resolvedSmtp.useCustomSmtp,
         smtpHost: resolvedSmtp.smtpHost,
         smtpPort: resolvedSmtp.smtpPort,
@@ -398,7 +461,7 @@ export async function POST(req: NextRequest) {
         pseudonymTitle: pseudonymTitle.trim(),
         virtualPhoneDid: virtualPhoneDid?.trim() || null,
         brandEmail: resolvedEmail,
-        isDefault: Boolean(isDefault),
+        isDefault: nextIsDefault,
         useCustomSmtp: resolvedSmtp.useCustomSmtp,
         smtpHost: resolvedSmtp.smtpHost,
         smtpPort: resolvedSmtp.smtpPort,

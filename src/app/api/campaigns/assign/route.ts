@@ -68,14 +68,30 @@ export async function POST(request: NextRequest) {
     const actorLabel = attr.actorName;
 
     if (targetAction === "move_to_followups") {
-      await prisma.lead.updateMany({
-        where: { id: { in: authorizedLeadIds } },
-        data: {
-          pipelineStage: "Hot Assigned",
-          campaignCategoryId: null,
-          routingDestination: "myself",
-        },
-      });
+      const unassignedIds = leads.filter((l) => !l.closerId).map((l) => l.id);
+      const assignedIds = leads.filter((l) => Boolean(l.closerId)).map((l) => l.id);
+      if (assignedIds.length > 0) {
+        await prisma.lead.updateMany({
+          where: { id: { in: assignedIds } },
+          data: {
+            pipelineStage: "Hot Assigned",
+            campaignCategoryId: null,
+            routingDestination: "myself",
+          },
+        });
+      }
+      if (unassignedIds.length > 0) {
+        await prisma.lead.updateMany({
+          where: { id: { in: unassignedIds } },
+          data: {
+            pipelineStage: "Hot Assigned",
+            campaignCategoryId: null,
+            routingDestination: "myself",
+            closerId: sessionUser.id,
+            closerPersona: attr.pseudonym || sessionUser.realFullName,
+          },
+        });
+      }
       await prisma.leadLifecycleEvent.createMany({
         data: leads.map((l) => ({
           leadId: l.id,
@@ -86,7 +102,7 @@ export async function POST(request: NextRequest) {
           outcome: "Moved to Follow-ups",
           brandName: l.brandName || attr.brandName,
           repRealName: attr.repRealName,
-          pseudonym: attr.pseudonym,
+          pseudonym: l.closerPersona || attr.pseudonym,
           actorName: actorLabel,
           occurredAt: new Date(),
         })),

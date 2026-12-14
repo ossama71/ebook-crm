@@ -229,7 +229,10 @@ const OBJECTION_OPTIONS = [
 ];
 
 function inferPromoteFromOutcome(outcome: string): boolean {
-  return /accepted|interested|verbal|proposal|samples|contract|payment|deposit|callback|call me later|positive|replied/i.test(
+  if (/declined|rejected|not interested|opted out|uninterested|\bdnc\b|do not call|no answer|voicemail|wrong number|disconnected/i.test(outcome)) {
+    return false;
+  }
+  return /accepted|interested|verbal|proposal|samples|contract|payment|deposit|callback|call back|call me later|positive|replied/i.test(
     outcome
   );
 }

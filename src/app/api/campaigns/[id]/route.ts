@@ -19,21 +19,43 @@ export async function PATCH(
     if (!existing) {
       return NextResponse.json({ success: false, error: "Campaign not found" }, { status: 404 });
     }
+    const isSupervisor = sessionUser.role === "owner" || sessionUser.role === "sales_lead";
     if (
       sessionUser.role !== "owner" &&
-      !(await canAccessBrand(sessionUser, existing.brandId, existing.createdById === sessionUser.id))
+      !(
+        (isSupervisor || existing.createdById === sessionUser.id) &&
+        (await canAccessBrand(sessionUser, existing.brandId, existing.createdById === sessionUser.id))
+      )
     ) {
-      return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Only supervisors or the campaign creator can edit this campaign." },
+        { status: 403 }
+      );
     }
 
     const body = await request.json();
     const { name, status, categoryId, brandId, config } = body;
 
+    const allowedStatuses = new Set(["active", "paused", "running", "completed", "draft"]);
+    if (status !== undefined && !allowedStatuses.has(String(status))) {
+      return NextResponse.json({ success: false, error: "Invalid campaign status" }, { status: 400 });
+    }
+
     const data: any = {};
     if (typeof name === "string" && name.trim()) data.name = name.trim();
     if (typeof status === "string") data.status = status;
     if (categoryId !== undefined) {
-      data.categoryId = categoryId && categoryId !== "unassigned" ? categoryId : null;
+      if (categoryId && categoryId !== "unassigned") {
+        const catExists = await prisma.campaignCategory
+          .findUnique({ where: { id: String(categoryId) }, select: { id: true } })
+          .catch(() => null);
+        if (!catExists) {
+          return NextResponse.json({ success: false, error: "Campaign category not found" }, { status: 404 });
+        }
+        data.categoryId = catExists.id;
+      } else {
+        data.categoryId = null;
+      }
     }
     if (brandId !== undefined) {
       const nextBrandId = brandId && brandId !== "all" ? String(brandId) : null;

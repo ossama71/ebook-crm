@@ -141,9 +141,11 @@ export async function canAccessLead(
 export async function canAccessEmailThread(
   sessionUser: AccessSessionUser,
   thread: {
+    id?: string;
     brandId?: string | null;
     brandName?: string | null;
     leadId?: string | null;
+    closerPersona?: string | null;
   }
 ): Promise<boolean> {
   if (sessionUser.role === "owner") return true;
@@ -196,5 +198,52 @@ export async function canAccessEmailThread(
     }
   }
 
-  return true;
+  // Unlinked thread (leadId is null): sales_rep can only access unlinked threads belonging to their own persona/email
+  const repPersonas = await prisma.brandPersona
+    .findMany({
+      where: { userId: sessionUser.id },
+      select: { pseudonymName: true, brandEmail: true },
+    })
+    .catch(() => []);
+  const repUser = await prisma.user
+    .findUnique({
+      where: { id: sessionUser.id },
+      select: { westernPersonaName: true, realFullName: true, brandEmail: true },
+    })
+    .catch(() => null);
+
+  const allowedNames = new Set<string>();
+  const allowedEmails = new Set<string>();
+  if (repUser?.realFullName) allowedNames.add(repUser.realFullName.trim().toLowerCase());
+  if (repUser?.westernPersonaName && repUser.westernPersonaName !== "Pending Assignment") {
+    allowedNames.add(repUser.westernPersonaName.trim().toLowerCase());
+  }
+  if (repUser?.brandEmail) allowedEmails.add(repUser.brandEmail.trim().toLowerCase());
+  for (const bp of repPersonas) {
+    if (bp.pseudonymName) allowedNames.add(bp.pseudonymName.trim().toLowerCase());
+    if (bp.brandEmail) allowedEmails.add(bp.brandEmail.trim().toLowerCase());
+  }
+
+  if (thread.closerPersona && allowedNames.has(thread.closerPersona.trim().toLowerCase())) {
+    return true;
+  }
+  if (thread.id && (allowedEmails.size > 0 || allowedNames.size > 0)) {
+    const closerMsgs = await prisma.emailMessage
+      .findMany({
+        where: {
+          threadId: thread.id,
+          senderType: "closer",
+        },
+        select: { senderEmail: true, senderName: true },
+      })
+      .catch(() => []);
+    const ownMsg = closerMsgs.some(
+      (m) =>
+        (m.senderEmail && allowedEmails.has(m.senderEmail.trim().toLowerCase())) ||
+        (m.senderName && allowedNames.has(m.senderName.trim().toLowerCase()))
+    );
+    if (ownMsg) return true;
+  }
+
+  return false;
 }

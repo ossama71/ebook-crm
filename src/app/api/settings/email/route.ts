@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
 import { verifySmtpCredentialsOnSave } from "@/lib/email";
+import { getTenantById } from "@/lib/masterDb";
+
+function generateWebhookSecret(): string {
+  return `whsec_${crypto.randomBytes(20).toString("hex")}`;
+}
 
 function maskEmailSettings(s: any) {
   if (!s) return s;
@@ -10,7 +16,7 @@ function maskEmailSettings(s: any) {
     ...s,
     smtpPassword: s.smtpPassword ? "••••••••" : "",
     hasSmtpPassword: Boolean(s.smtpPassword),
-    inboundWebhookSecret: s.inboundWebhookSecret ? "••••••••" : "",
+    inboundWebhookSecret: s.inboundWebhookSecret || "",
     hasInboundWebhookSecret: Boolean(s.inboundWebhookSecret),
   };
 }
@@ -52,7 +58,13 @@ export async function GET(request: NextRequest) {
           defaultFromName: "Acquisitions Desk",
           defaultFromEmail: "",
           defaultReplyToEmail: "",
+          inboundWebhookSecret: generateWebhookSecret(),
         },
+      });
+    } else if (!settings.inboundWebhookSecret || settings.inboundWebhookSecret === "sec_inbound_omnicrm_2026") {
+      settings = await prisma.emailSettings.update({
+        where: { id: "global-email-settings" },
+        data: { inboundWebhookSecret: generateWebhookSecret() },
       });
     }
 
@@ -96,7 +108,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const [existingMailboxes, approvedStaff] = await Promise.all([
+    const [existingMailboxes, approvedStaff, tenantInfo] = await Promise.all([
       prisma.brandMailbox
         .findMany({
           orderBy: [{ brandName: "asc" }, { createdAt: "asc" }],
@@ -104,7 +116,7 @@ export async function GET(request: NextRequest) {
         .catch(() => []),
       prisma.user
         .findMany({
-          where: { isActive: true, approvalStatus: "approved" },
+          where: { isActive: true, approvalStatus: "approved", role: { not: "marketer" } },
           select: {
             id: true,
             realFullName: true,
@@ -116,10 +128,12 @@ export async function GET(request: NextRequest) {
           orderBy: { realFullName: "asc" },
         })
         .catch(() => []),
+      sessionUser.tenantId ? getTenantById(sessionUser.tenantId).catch(() => null) : Promise.resolve(null),
     ]);
 
     return NextResponse.json({
       success: true,
+      tenantSlug: tenantInfo?.slug || sessionUser.tenantId || "omni-tenant-01",
       settings: maskEmailSettings(settings),
       brands,
       brandAccounts: accountMap,
@@ -198,30 +212,32 @@ export async function PUT(request: NextRequest) {
         verificationLatencyMs = verification.latencyMs;
       }
 
+      const cleanFromEmail = String(body.fromEmail || "").trim().toLowerCase();
+      const cleanReplyTo = String(body.replyToEmail || cleanFromEmail).trim().toLowerCase();
       const updatedAccount = await prisma.brandEmailAccount.upsert({
         where: { brandId },
         update: {
-          fromEmail: body.fromEmail,
-          fromName: body.fromName,
-          replyToEmail: body.replyToEmail,
+          fromEmail: cleanFromEmail,
+          fromName: String(body.fromName || "").trim(),
+          replyToEmail: cleanReplyTo,
           useCustomSmtp: Boolean(body.useCustomSmtp),
-          smtpHost: body.smtpHost || null,
+          smtpHost: body.smtpHost ? String(body.smtpHost).trim() : null,
           smtpPort: body.smtpPort ? Number(body.smtpPort) : null,
           smtpEncryption: body.smtpEncryption || "starttls",
-          smtpUsername: body.smtpUsername || null,
+          smtpUsername: body.smtpUsername ? String(body.smtpUsername).trim() : null,
           smtpPassword: resolvedBrandPassword,
         },
         create: {
           brandId,
           brandName: body.brandName || "Brand",
-          fromEmail: body.fromEmail,
-          fromName: body.fromName,
-          replyToEmail: body.replyToEmail,
+          fromEmail: cleanFromEmail,
+          fromName: String(body.fromName || "").trim(),
+          replyToEmail: cleanReplyTo,
           useCustomSmtp: Boolean(body.useCustomSmtp),
-          smtpHost: body.smtpHost || null,
+          smtpHost: body.smtpHost ? String(body.smtpHost).trim() : null,
           smtpPort: body.smtpPort ? Number(body.smtpPort) : null,
           smtpEncryption: body.smtpEncryption || "starttls",
-          smtpUsername: body.smtpUsername || null,
+          smtpUsername: body.smtpUsername ? String(body.smtpUsername).trim() : null,
           smtpPassword: body.smtpPassword === "••••••••" ? null : body.smtpPassword || null,
         },
       });
@@ -246,24 +262,31 @@ export async function PUT(request: NextRequest) {
       body.smtpPassword === "••••••••" || body.smtpPassword === undefined
         ? existingGlobal?.smtpPassword || null
         : body.smtpPassword || null;
+    const nextWebhookSecret = body.rotateWebhookSecret
+      ? generateWebhookSecret()
+      : existingGlobal?.inboundWebhookSecret &&
+        existingGlobal.inboundWebhookSecret !== "sec_inbound_omnicrm_2026"
+      ? existingGlobal.inboundWebhookSecret
+      : generateWebhookSecret();
 
     const updated = await prisma.emailSettings.upsert({
       where: { id: "global-email-settings" },
       update: {
-        providerType: body.providerType,
-        smtpHost: body.smtpHost,
-        smtpPort: body.smtpPort ? Number(body.smtpPort) : 587,
-        smtpEncryption: body.smtpEncryption,
-        smtpUsername: body.smtpUsername,
+        providerType: body.providerType ?? existingGlobal?.providerType,
+        smtpHost: body.smtpHost ?? existingGlobal?.smtpHost,
+        smtpPort: body.smtpPort ? Number(body.smtpPort) : existingGlobal?.smtpPort ?? 587,
+        smtpEncryption: body.smtpEncryption ?? existingGlobal?.smtpEncryption,
+        smtpUsername: body.smtpUsername ?? existingGlobal?.smtpUsername,
         smtpPassword: resolvedGlobalPassword,
-        defaultFromName: body.defaultFromName,
-        defaultFromEmail: body.defaultFromEmail,
-        defaultReplyToEmail: body.defaultReplyToEmail,
+        defaultFromName: body.defaultFromName ?? existingGlobal?.defaultFromName,
+        defaultFromEmail: body.defaultFromEmail ?? existingGlobal?.defaultFromEmail,
+        defaultReplyToEmail: body.defaultReplyToEmail ?? existingGlobal?.defaultReplyToEmail,
         enableOpenTracking: body.enableOpenTracking !== undefined ? Boolean(body.enableOpenTracking) : true,
         enableClickTracking: body.enableClickTracking !== undefined ? Boolean(body.enableClickTracking) : true,
         enableUnsubscribeFooter: body.enableUnsubscribeFooter !== undefined ? Boolean(body.enableUnsubscribeFooter) : true,
         maxEmailsPerHour: body.maxEmailsPerHour ? Number(body.maxEmailsPerHour) : 50,
-        signatureHtml: body.signatureHtml,
+        signatureHtml: body.signatureHtml ?? existingGlobal?.signatureHtml,
+        inboundWebhookSecret: nextWebhookSecret,
       },
       create: {
         id: "global-email-settings",
@@ -277,20 +300,16 @@ export async function PUT(request: NextRequest) {
         defaultFromEmail: body.defaultFromEmail || "",
         defaultReplyToEmail: body.defaultReplyToEmail || "",
         signatureHtml: body.signatureHtml || null,
+        inboundWebhookSecret: nextWebhookSecret,
       },
     });
 
     return NextResponse.json({
       success: true,
       settings: maskEmailSettings(updated),
-      message: "Email settings saved successfully",
-    });
-
-    return NextResponse.json({
-      success: true,
-      scope: "universal",
-      settings: updated,
-      message: "Universal email infrastructure settings saved successfully",
+      message: body.rotateWebhookSecret
+        ? "Inbound webhook secret rotated successfully."
+        : "Email settings saved successfully",
     });
   } catch (error) {
     return apiErrorResponse(error, "API settings/email/route.ts", "Failed to update email settings");

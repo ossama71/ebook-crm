@@ -57,15 +57,9 @@ export async function DELETE(
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
-    if (sessionUser.role === "sales_rep") {
-      return NextResponse.json(
-        { success: false, error: "Only supervisors, marketers, or the Company Owner can rename campaign categories." },
-        { status: 403 }
-      );
-    }
     if (sessionUser.role !== "owner") {
       return NextResponse.json(
-        { success: false, error: "Only the Agency Owner can delete campaign categories." },
+        { success: false, error: "Only the Company Owner can delete campaign categories." },
         { status: 403 }
       );
     }

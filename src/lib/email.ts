@@ -33,6 +33,7 @@ export interface SendEmailOptions {
   senderUserId?: string;
   inReplyTo?: string;
   trackingMessageId?: string;
+  appBaseUrl?: string;
   attachments?: Array<{
     filename: string;
     content?: string | Buffer;
@@ -78,6 +79,7 @@ export async function getActiveEmailSettings(brandId?: string, senderUserId?: st
       personaAccount = {
         ...(personaAccount || {}),
         brandEmail: assignedMailbox.email || personaAccount?.brandEmail,
+        replyToEmail: assignedMailbox.replyToEmail || personaAccount?.replyToEmail || assignedMailbox.email,
         pseudonymName: personaAccount?.pseudonymName || assignedMailbox.fromName,
         ...(assignedMailbox.useCustomSmtp
           ? {
@@ -88,7 +90,15 @@ export async function getActiveEmailSettings(brandId?: string, senderUserId?: st
               smtpUsername: assignedMailbox.smtpUsername,
               smtpPassword: assignedMailbox.smtpPassword,
             }
-          : {}),
+          : {
+              // Explicitly clear stale BrandPersona SMTP when mailbox inherits Brand Relay / Global SMTP
+              useCustomSmtp: false,
+              smtpHost: null,
+              smtpPort: null,
+              smtpEncryption: "starttls",
+              smtpUsername: null,
+              smtpPassword: null,
+            }),
       };
     }
   }
@@ -300,14 +310,15 @@ export async function verifySmtpCredentialsOnSave(params: {
   const encryption = String(params.encryption || "starttls").trim() || "starttls";
   const username = String(params.username || "").trim();
   const password = String(params.password || "").trim();
+  const isUnauthenticatedRelay = encryption === "none" && !username && !password;
 
   if (!host) {
     return { success: false, error: "SMTP Host is required when SMTP credentials are enabled." };
   }
-  if (!username) {
+  if (!isUnauthenticatedRelay && !username) {
     return { success: false, error: "SMTP Username / Account Email is required." };
   }
-  if (!password) {
+  if (!isUnauthenticatedRelay && !password) {
     return { success: false, error: "SMTP / App Password is required." };
   }
 
@@ -405,32 +416,57 @@ export async function sendEmail(options: SendEmailOptions): Promise<{
     ? brandAccount!.smtpPassword!
     : settings.smtpPassword;
 
-  const fromName =
+  const sanitizeHeader = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
+  const rawFromName =
     options.fromName ||
     personaAccount?.pseudonymName ||
     brandAccount?.fromName ||
-    settings.defaultFromName;
-  const fromEmail =
+    settings.defaultFromName ||
+    "Sales Representative";
+  const fromName = sanitizeHeader(rawFromName).replace(/"/g, "'");
+  const fromEmail = sanitizeHeader(
     options.fromEmail ||
-    personaAccount?.brandEmail ||
-    brandAccount?.fromEmail ||
-    settings.defaultFromEmail;
-  const replyTo =
+      personaAccount?.brandEmail ||
+      brandAccount?.fromEmail ||
+      settings.defaultFromEmail ||
+      ""
+  );
+  const replyTo = sanitizeHeader(
     options.replyTo ||
-    personaAccount?.brandEmail ||
-    brandAccount?.replyToEmail ||
-    fromEmail ||
-    settings.defaultReplyToEmail;
+      personaAccount?.replyToEmail ||
+      personaAccount?.brandEmail ||
+      brandAccount?.replyToEmail ||
+      fromEmail ||
+      settings.defaultReplyToEmail ||
+      ""
+  );
 
   let finalHtml = options.html;
   if (settings.enableOpenTracking && options.trackingMessageId) {
     const activeTenant = getCurrentTenantId() || "omni-tenant-01";
-    const appBase = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
-    const trackingPixel = `<img src="${appBase}/api/emails/track?mid=${encodeURIComponent(options.trackingMessageId)}&tenant=${encodeURIComponent(activeTenant)}&cb=${Date.now()}" width="1" height="1" style="display:none;" alt="" />`;
-    finalHtml = finalHtml + trackingPixel;
+    const appBase = (
+      options.appBaseUrl ||
+      process.env.NEXT_PUBLIC_APP_URL ||
+      ""
+    ).replace(/\/+$/, "");
+    if (appBase) {
+      const trackingPixel = `<img src="${appBase}/api/emails/track?mid=${encodeURIComponent(options.trackingMessageId)}&tenant=${encodeURIComponent(activeTenant)}&cb=${Date.now()}" width="1" height="1" style="display:none;" alt="" />`;
+      finalHtml = finalHtml + trackingPixel;
+    }
   }
 
-  if (!host || !username || !password) {
+  if (!fromEmail || !fromEmail.includes("@")) {
+    return {
+      success: false,
+      messageId: "",
+      mode: "failed",
+      resolvedFromEmail: fromEmail,
+      resolvedFromName: fromName,
+      error: "Sender email address is not configured. Assign a brand email or set a Brand Relay email in Settings.",
+    };
+  }
+
+  if (!host || ((!username || !password) && encryption !== "none")) {
     return {
       success: false,
       messageId: "",
@@ -438,8 +474,31 @@ export async function sendEmail(options: SendEmailOptions): Promise<{
       resolvedFromEmail: fromEmail,
       resolvedFromName: fromName,
       error:
-        "SMTP credentials are not configured yet. Connect Global SMTP, Brand Mail SMTP, or Rep Personal Mailbox SMTP in Settings.",
+        "SMTP credentials are not configured yet. Add dedicated mailbox SMTP or Brand Relay SMTP in Settings.",
     };
+  }
+
+  if (settings.maxEmailsPerHour && settings.maxEmailsPerHour > 0) {
+    const oneHourAgo = new Date(Date.now() - 3600 * 1000);
+    const sentLastHour = await prisma.emailMessage
+      .count({
+        where: {
+          senderType: "closer",
+          status: { in: ["delivered", "opened", "clicked"] },
+          sentAt: { gte: oneHourAgo },
+        },
+      })
+      .catch(() => 0);
+    if (sentLastHour >= settings.maxEmailsPerHour) {
+      return {
+        success: false,
+        messageId: "",
+        mode: "failed",
+        resolvedFromEmail: fromEmail,
+        resolvedFromName: fromName,
+        error: `Hourly sending limit reached (${sentLastHour}/${settings.maxEmailsPerHour} emails in the last hour). Adjust Hourly Rate Limiter in Settings if needed.`,
+      };
+    }
   }
 
   try {
@@ -500,25 +559,26 @@ export function generateEmailSignature(params: {
   legalEntity?: string;
 }): string {
   const persona = params.personaName || "Senior Specialist";
-  const title = params.personaTitle || "Senior Acquisitions Director & Publishing Consultant";
-  const brand = params.brandName || "Publishing Desk";
-  const phone = params.phoneDid || "";
-  const domain = params.brandWebsite || `${brand.toLowerCase().replace(/[^a-z0-9]/g, "")}.com`;
-  const legal = params.legalEntity || `${brand} LLC`;
+  const title = params.personaTitle || "Senior Acquisitions Specialist";
+  const brand = params.brandName || "Sales Desk";
+  const phone = (params.phoneDid || "").trim();
+  const rawDomain = (params.brandWebsite || `${brand.toLowerCase().replace(/[^a-z0-9]/g, "")}.com`)
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
+  const displayDomain = rawDomain.startsWith("www.") ? rawDomain : `www.${rawDomain}`;
+  const legal = params.legalEntity || brand;
 
   return `
 <div style="margin-top: 24px; padding-top: 16px; border-top: 2px solid #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 13px; color: #334155; line-height: 1.5;">
   <p style="margin: 0; font-size: 15px; font-weight: 800; color: #0f172a; letter-spacing: -0.2px;">${persona}</p>
   <p style="margin: 2px 0 6px 0; font-size: 12px; font-weight: 600; color: #64748b;">${title}</p>
   <p style="margin: 0; font-weight: 700; color: #4338ca;">${brand}</p>
-  <p style="margin: 3px 0; font-size: 12px; color: #059669; font-family: monospace;">
-    <strong>Direct Phone (DID):</strong> <a href="tel:${phone}" style="color: #059669; text-decoration: none; font-weight: bold;">${phone}</a>
-  </p>
+  ${phone ? `<p style="margin: 3px 0; font-size: 12px; color: #059669; font-family: monospace;"><strong>Direct Phone:</strong> <a href="tel:${phone}" style="color: #059669; text-decoration: none; font-weight: bold;">${phone}</a></p>` : ""}
   <p style="margin: 2px 0; font-size: 12px; color: #64748b;">
-    <strong>Portal:</strong> <a href="https://${domain}" target="_blank" style="color: #4338ca; text-decoration: underline;">www.${domain}</a>
+    <strong>Website:</strong> <a href="https://${rawDomain}" target="_blank" style="color: #4338ca; text-decoration: underline;">${displayDomain}</a>
   </p>
   <p style="margin-top: 12px; font-size: 10px; color: #94a3b8; font-style: italic; line-height: 1.4;">
-    CONFIDENTIALITY &amp; IP NOTICE: This transmission is covered by State of Delaware governing statutes for ${legal}. 100% of literary copyright, royalties, and research materials remain the exclusive personal property of the author.
+    CONFIDENTIALITY NOTICE: This communication from ${legal} is intended solely for the named recipient and may contain confidential information.
   </p>
 </div>`.trim();
 }

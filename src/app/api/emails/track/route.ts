@@ -13,11 +13,16 @@ export async function GET(request: NextRequest) {
   if (mid) {
     try {
       await withResolvedTenant(request, async () => {
-        await prisma.emailMessage.update({
-          where: { id: mid },
+        await prisma.emailMessage.updateMany({
+          where: {
+            id: mid,
+            senderType: "closer",
+            status: { in: ["delivered", "opened", "clicked"] },
+          },
           data: {
             status: "opened",
             openCount: { increment: 1 },
+            lastOpenedAt: new Date(),
           },
         });
       });

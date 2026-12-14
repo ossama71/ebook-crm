@@ -22,13 +22,14 @@ export async function GET() {
     }
 
     const allowedBrands = await getAllowedBrandIds(sessionUser);
+    const isSupervisor = sessionUser.role === "owner" || sessionUser.role === "sales_lead";
     const campaignWhere: any =
       allowedBrands === null
         ? {}
         : {
             OR: [
               { brandId: { in: allowedBrands } },
-              { brandId: null },
+              ...(isSupervisor ? [{ brandId: null }] : []),
               { createdById: sessionUser.id },
             ],
           };
@@ -37,9 +38,16 @@ export async function GET() {
     if (allowedBrands !== null) {
       const accessibleLeads = await prisma.lead.findMany({
         where:
-          sessionUser.role === "sales_lead" || sessionUser.role === "marketer"
+          sessionUser.role === "sales_lead"
             ? { OR: [{ brandId: { in: allowedBrands } }, { brandId: null }] }
-            : { closerId: sessionUser.id },
+            : sessionUser.role === "marketer"
+            ? {
+                AND: [
+                  { OR: [{ brandId: { in: allowedBrands } }, { brandId: null }] },
+                  { OR: [{ closerId: sessionUser.id }, { closerId: null }] },
+                ],
+              }
+            : { closerId: sessionUser.id, brandId: { in: allowedBrands } },
         select: { id: true },
       });
       allowedExecLeadIds = new Set(accessibleLeads.map((l) => l.id));
@@ -50,6 +58,7 @@ export async function GET() {
       orderBy: { createdAt: "desc" },
       include: {
         category: true,
+        _count: { select: { executions: true } },
         executions: {
           orderBy: { executedAt: "desc" },
           take: 250,
@@ -72,6 +81,7 @@ export async function GET() {
         executedCount: c.executedCount,
         connectedOrDeliveredCount: c.connectedOrDeliveredCount,
         repliedOrPositiveCount: c.repliedOrPositiveCount,
+        totalLogCount: c._count.executions,
         createdById: c.createdById,
         createdByName: c.createdByName,
         lastRunAt: c.lastRunAt ? c.lastRunAt.toISOString() : null,

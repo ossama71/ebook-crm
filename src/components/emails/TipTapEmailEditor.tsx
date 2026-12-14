@@ -51,7 +51,7 @@ export interface TipTapEmailEditorProps {
   brandName?: string;
   closerPersona?: string;
   closerPhone?: string;
-  brands?: Array<{ id: string; name: string }>;
+  brands?: Array<{ id: string; name: string; defaultDomain?: string | null }>;
   onEditorReady?: (editor: Editor | null) => void;
   onFocus?: () => void;
   className?: string;
@@ -82,9 +82,9 @@ export default function TipTapEmailEditor({
   onChange,
   placeholder = "Write your email message here...",
   minHeight = "240px",
-  brandName = "Publishing Desk",
+  brandName = "Sales Desk",
   closerPersona = "Sales Specialist",
-  closerPhone = "+1 (302) 555-0149",
+  closerPhone = "",
   brands,
   onEditorReady,
   onFocus,
@@ -168,22 +168,24 @@ export default function TipTapEmailEditor({
     setShowTableMenu(false);
   };
 
-  // Insert Clean Western Persona Signature Block
+  // Insert Clean Signature Block
   const handleInsertSignature = (selectedBrand = brandName, selectedPersona = closerPersona) => {
-    const brandDomain = selectedBrand.toLowerCase().replace(/[^a-z0-9]/g, "") + ".com";
+    const cleanPhone = (closerPhone || "").trim();
+    const matchedBrand = brands?.find((b) => b.name.toLowerCase() === selectedBrand.toLowerCase());
+    const brandDomain = (matchedBrand?.defaultDomain || `${selectedBrand.toLowerCase().replace(/[^a-z0-9]/g, "")}.com`)
+      .replace(/^https?:\/\//i, "")
+      .replace(/\/+$/, "");
     const signatureHtml = `
       <div style="margin-top: 24px; padding-top: 16px; border-top: 2px solid #e2e8f0; font-family: sans-serif; font-size: 13px; color: #334155; line-height: 1.5;">
         <p style="margin: 0; font-size: 14px; font-weight: 800; color: #0f172a;">${selectedPersona}</p>
-        <p style="margin: 2px 0 6px 0; font-size: 12px; font-weight: 600; color: #64748b;">Senior Acquisitions Director &amp; Publishing Consultant</p>
+        <p style="margin: 2px 0 6px 0; font-size: 12px; font-weight: 600; color: #64748b;">Senior Acquisitions Specialist</p>
         <p style="margin: 0; font-weight: 700; color: #4338ca;">${selectedBrand}</p>
-        <p style="margin: 2px 0; font-size: 12px; font-family: monospace; color: #059669;">
-          <strong>Direct Phone:</strong> <a href="tel:${closerPhone}" style="color: #059669; text-decoration: none; font-weight: bold;">${closerPhone}</a>
-        </p>
+        ${cleanPhone ? `<p style="margin: 2px 0; font-size: 12px; font-family: monospace; color: #059669;"><strong>Direct Phone:</strong> <a href="tel:${cleanPhone}" style="color: #059669; text-decoration: none; font-weight: bold;">${cleanPhone}</a></p>` : ""}
         <p style="margin: 2px 0; font-size: 12px; color: #64748b;">
-          <strong>Portal:</strong> <a href="https://www.${brandDomain}" target="_blank" style="color: #4338ca; text-decoration: underline;">www.${brandDomain}</a>
+          <strong>Website:</strong> <a href="https://${brandDomain}" target="_blank" style="color: #4338ca; text-decoration: underline;">www.${brandDomain}</a>
         </p>
         <p style="margin-top: 10px; font-size: 10px; color: #94a3b8; font-style: italic; line-height: 1.4;">
-          CONFIDENTIALITY NOTICE: This transmission is covered by the State of Delaware governing statutes. 100% of literary copyright, characters, and royalties remain the exclusive property of the author.
+          CONFIDENTIALITY NOTICE: This communication from ${selectedBrand} is intended solely for the named recipient.
         </p>
       </div>
     `;
@@ -613,11 +615,7 @@ export default function TipTapEmailEditor({
                       brand: b.name,
                       persona: closerPersona,
                     }))
-                  : [
-                      { label: `${closerPersona} (${brandName})`, brand: brandName, persona: closerPersona },
-                      { label: `${closerPersona} (Royal Ghostwriters)`, brand: "Royal Ghostwriters", persona: closerPersona },
-                      { label: `${closerPersona} (Starlight Books)`, brand: "Starlight Books", persona: closerPersona },
-                    ]
+                  : [{ label: `${closerPersona} (${brandName})`, brand: brandName, persona: closerPersona }]
                 ).map(sig => (
                   <button
                     key={sig.label}

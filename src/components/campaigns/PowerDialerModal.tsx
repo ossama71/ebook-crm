@@ -247,17 +247,21 @@ export function PowerDialerModal({
       setSessionStats((prev) => ({
         dialed: prev.dialed + 1,
         accepted: prev.accepted + (/accepted|verbal/i.test(finalOutcome) ? 1 : 0),
-        callback: prev.callback + (/call me later|callback/i.test(finalOutcome) ? 1 : 0),
-        declined: prev.declined + (/declined|rejected|dnc/i.test(finalOutcome) ? 1 : 0),
+        callback: prev.callback + (/call me later|callback|call back/i.test(finalOutcome) ? 1 : 0),
+        declined: prev.declined + (/declined|rejected|not interested|opted out|dnc/i.test(finalOutcome) ? 1 : 0),
         noAnswerOrVm: prev.noAnswerOrVm + (/no answer|voicemail|busy/i.test(finalOutcome) ? 1 : 0),
       }));
 
+      const isDncOutcome = /do not call|\bdnc\b/i.test(finalOutcome);
+      const removedFromQueue = Boolean((data.promoteToFollowups && !isDncOutcome) || isDncOutcome);
+      const remainingCount = evaluatedLeads.ordered.length - (removedFromQueue ? 1 : 0);
       await onExecuted();
 
-      const nextIdx = queueIndex + 1;
-      if (nextIdx < evaluatedLeads.ordered.length) {
+      const nextIdx = removedFromQueue ? queueIndex : queueIndex + 1;
+      if (nextIdx < remainingCount) {
         resetFormForNextLead(nextIdx);
-        const nextLead = evaluatedLeads.ordered[nextIdx]?.lead;
+        const nextLeadIdx = removedFromQueue ? queueIndex + 1 : nextIdx;
+        const nextLead = evaluatedLeads.ordered[nextLeadIdx]?.lead;
         if (cfg.autoAdvanceNextLead && nextLead?.phoneNumber && cfg.dialLaunchMode === "copy_only") {
           try {
             await navigator.clipboard.writeText(nextLead.phoneNumber);

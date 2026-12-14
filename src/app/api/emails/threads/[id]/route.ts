@@ -47,11 +47,14 @@ export async function PATCH(
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
+    if (sessionUser.role === "marketer") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
 
     const { id } = await params;
     const existing = await prisma.emailThread.findUnique({
       where: { id },
-      select: { id: true, brandId: true, brandName: true, leadId: true },
+      select: { id: true, brandId: true, brandName: true, leadId: true, closerPersona: true },
     });
     if (!existing) {
       return NextResponse.json({ success: false, error: "Thread not found" }, { status: 404 });
@@ -61,11 +64,15 @@ export async function PATCH(
     }
 
     const body = await request.json();
+    const allowedFolders = new Set(["inbox", "sent", "drafts", "scheduled", "archive", "trash", "junk"]);
+    if (body.folder !== undefined && !allowedFolders.has(String(body.folder))) {
+      return NextResponse.json({ success: false, error: "Invalid email folder" }, { status: 400 });
+    }
 
     const updated = await prisma.emailThread.update({
       where: { id },
       data: {
-        folder: body.folder,
+        folder: body.folder !== undefined ? String(body.folder) : undefined,
         unread: body.unread !== undefined ? Boolean(body.unread) : undefined,
         isFlagged: body.isFlagged !== undefined ? Boolean(body.isFlagged) : undefined,
       },
