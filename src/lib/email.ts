@@ -342,8 +342,14 @@ export async function verifySmtpCredentialsOnSave(params: {
       friendlyHint = host.includes("gmail")
         ? " (For Gmail / Google Workspace, enable 2-Step Verification and use a 16-character App Password instead of your normal Gmail password.)"
         : " (Double-check your SMTP Username and Password/App Password.)";
-    } else if (lower.includes("etimedout") || lower.includes("econnrefused") || lower.includes("enotfound")) {
-      friendlyHint = " (Check the SMTP Host, Port, and Encryption setting — e.g., STARTTLS on 587 or SSL on 465.)";
+    } else if (
+      lower.includes("etimedout") ||
+      lower.includes("timeout") ||
+      lower.includes("econnrefused") ||
+      lower.includes("enotfound")
+    ) {
+      friendlyHint =
+        " (Check Host/Port/Encryption — Hostinger recommends Port 465 SSL or 587 STARTTLS. Note: Railway Free/Trial/Hobby plans block outbound SMTP ports 25, 465, and 587; Railway Pro or an HTTPS email API is required for live outbound mail.)";
     }
     return {
       success: false,
