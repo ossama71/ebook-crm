@@ -280,6 +280,8 @@ export function mapDbLeadToNegotiationLead(l: any): NegotiationLead {
             repRealName: item.repRealName || null,
             pseudonym: item.pseudonym || null,
             actorName: item.actorName || l.closerPersona,
+            rawTranscript: item.rawTranscript || null,
+            aiSummaryPointsJson: item.aiSummaryPointsJson || null,
             occurredAt: formatScheduledStepTime(item.occurredAt || item.createdAt),
             occurredAtRaw: item.occurredAt ? new Date(item.occurredAt).toISOString() : undefined,
             createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : undefined,

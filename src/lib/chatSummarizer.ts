@@ -200,8 +200,8 @@ function parseAiSummaryJson(
     .replace(/```\s*$/i, "")
     .trim();
 
-  try {
-    const parsed = JSON.parse(cleaned);
+  const tryExtractJson = (candidate: string) => {
+    const parsed = JSON.parse(candidate);
     const title = String(parsed?.title || fallbackTitle).trim() || fallbackTitle;
     const outcomeRaw = parsed?.outcome ?? fallbackOutcome ?? null;
     const outcome = outcomeRaw ? String(outcomeRaw).trim() : null;
@@ -219,8 +219,21 @@ function parseAiSummaryJson(
     if (points.length > 0) {
       return { title, outcome, points };
     }
+    return null;
+  };
+
+  try {
+    const direct = tryExtractJson(cleaned);
+    if (direct) return direct;
   } catch {
-    // Fallback below if model returned non-JSON bullets
+    const first = cleaned.indexOf("{");
+    const last = cleaned.lastIndexOf("}");
+    if (first >= 0 && last > first) {
+      try {
+        const inner = tryExtractJson(cleaned.slice(first, last + 1));
+        if (inner) return inner;
+      } catch {}
+    }
   }
 
   const lines = cleaned
@@ -612,6 +625,32 @@ export async function summarizeAndSaveVisitorChat(params: {
     let parsed: { title: string; outcome: string | null; points: string[] };
     let aiModelUsed: string | null = null;
 
+    const buildCondensedFallback = () => {
+      const meaningfulAuthor = unsummarizedMsgs
+        .filter(
+          (m) =>
+            m.senderType === "author" &&
+            m.content.trim().length > 2 &&
+            !/^(hi|hello|hey|ok|okay|yes|no|thanks|thank you)[!.\s]*$/i.test(m.content.trim())
+        )
+        .map((m) => m.content.trim());
+      const topicLine =
+        meaningfulAuthor.length > 0
+          ? `Lead discussed: ${meaningfulAuthor.slice(0, 3).join(" • ").slice(0, 220)}`
+          : `Website chat held across ${unsummarizedMsgs.length} message(s) with ${effectivePseudonym}`;
+      return {
+        title:
+          meaningfulAuthor[0] && meaningfulAuthor[0].length <= 60
+            ? `Website Chat: ${meaningfulAuthor[0]}`
+            : `Website Chat #${conversationNumber} with ${visitor.authorName}`,
+        outcome: effectiveDisposition || "Chat Completed",
+        points: [
+          topicLine,
+          `Participants: ${visitor.authorName} & ${effectivePseudonym} (${unsummarizedMsgs.length} messages)`,
+        ],
+      };
+    };
+
     if (!aiDisabled) {
       try {
         const aiResult = await withAiTimeout(
@@ -622,7 +661,7 @@ export async function summarizeAndSaveVisitorChat(params: {
             maxTokens: 512,
             jsonMode: true,
           }),
-          7500
+          15000
         );
         parsed = parseAiSummaryJson(
           aiResult.text,
@@ -631,35 +670,11 @@ export async function summarizeAndSaveVisitorChat(params: {
         );
         aiModelUsed = aiResult.model;
       } catch (aiErr) {
-        console.warn("[AutoChatSummary] AI call failed/timed out, using dialogue excerpt:", aiErr);
-        const excerptPoints = unsummarizedMsgs
-          .slice(0, 5)
-          .map((m) => {
-            const speaker = m.senderType === "author" ? visitor.authorName : effectivePseudonym;
-            const txt = m.content.trim();
-            return `${speaker}: ${txt.length > 140 ? `${txt.slice(0, 137)}...` : txt}`;
-          })
-          .filter(Boolean);
-        parsed = {
-          title: `Website Chat #${conversationNumber} with ${visitor.authorName}`,
-          outcome: effectiveDisposition || "Chat Logged",
-          points: excerptPoints.length > 0 ? excerptPoints : ["Live website chat recorded."],
-        };
+        console.warn("[AutoChatSummary] AI call failed/timed out, using condensed summary:", aiErr);
+        parsed = buildCondensedFallback();
       }
     } else {
-      const excerptPoints = unsummarizedMsgs
-        .slice(0, 5)
-        .map((m) => {
-          const speaker = m.senderType === "author" ? visitor.authorName : effectivePseudonym;
-          const txt = m.content.trim();
-          return `${speaker}: ${txt.length > 140 ? `${txt.slice(0, 137)}...` : txt}`;
-        })
-        .filter(Boolean);
-      parsed = {
-        title: `Website Chat #${conversationNumber} with ${visitor.authorName}`,
-        outcome: effectiveDisposition || "Chat Logged",
-        points: excerptPoints.length > 0 ? excerptPoints : ["Live website chat recorded."],
-      };
+      parsed = buildCondensedFallback();
     }
 
     const lastMsg = unsummarizedMsgs[unsummarizedMsgs.length - 1];
@@ -795,7 +810,7 @@ export async function summarizeManualTranscript(params: {
         maxTokens: 512,
         jsonMode: true,
       }),
-      6500
+      15000
     );
 
     const parsed = parseAiSummaryJson(

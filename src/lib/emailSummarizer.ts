@@ -34,7 +34,7 @@ interface CacheEntry {
 
 const EMAIL_SUMMARY_CACHE = new Map<string, CacheEntry>();
 const EMAIL_SUMMARY_CACHE_TTL_MS = 10 * 60 * 1000;
-const AI_SUMMARY_TIMEOUT_MS = 6500;
+const AI_SUMMARY_TIMEOUT_MS = 15000;
 
 function stripQuotedReplyChain(text: string): string {
   const markers = [

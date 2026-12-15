@@ -213,7 +213,10 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
         } else {
           // 2. Continuous Real-time Background Detection
           let shouldChime = false;
-          const chimeRef: { visitor: LiveVisitor | null } = { visitor: null };
+          const chimeRef: { visitor: LiveVisitor | null; reason: string } = {
+            visitor: null,
+            reason: "Visitor arrived on website",
+          };
 
           const nextFloorIds = new Set(newUnassignedVisitorIdsRef.current);
           const nextMyChatIds = new Set(newMyChatVisitorIdsRef.current);
@@ -285,11 +288,17 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
                 nextFloorIds.add(v.id);
                 if (isOnline) {
                   shouldChime = true;
-                  if (!chimeRef.visitor) chimeRef.visitor = v;
+                  if (!chimeRef.visitor) {
+                    chimeRef.visitor = v;
+                    chimeRef.reason = "New visitor landed on website (Floor Queue)";
+                  }
                 }
               } else if (becameOnline) {
                 shouldChime = true;
-                if (!chimeRef.visitor) chimeRef.visitor = v;
+                if (!chimeRef.visitor) {
+                  chimeRef.visitor = v;
+                  chimeRef.reason = "Visitor returned online on website (Floor Queue)";
+                }
               }
             }
 
@@ -299,11 +308,17 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
                 nextMyChatIds.add(v.id);
                 if (isOnline) {
                   shouldChime = true;
-                  if (!chimeRef.visitor) chimeRef.visitor = v;
+                  if (!chimeRef.visitor) {
+                    chimeRef.visitor = v;
+                    chimeRef.reason = "Assigned lead/visitor came online (My Chats)";
+                  }
                 }
               } else if (becameOnline) {
                 shouldChime = true;
-                if (!chimeRef.visitor) chimeRef.visitor = v;
+                if (!chimeRef.visitor) {
+                  chimeRef.visitor = v;
+                  chimeRef.reason = "Assigned lead/visitor returned online (My Chats)";
+                }
               }
             }
           });
@@ -351,7 +366,12 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
             lastLandingChimeRef.current.set(chimeVisitor.id, Date.now());
             playVisitorOnlineAlert(
               resolveBrandSound(chimeVisitor.brandId, chimeVisitor.brandName, "visitor"),
-              chimeVisitor.brandName
+              chimeVisitor.brandName,
+              {
+                reason: chimeRef.reason,
+                detail: `${getVisitorDisplayName(chimeVisitor)} (${chimeVisitor.currentUrl || "Website"})`,
+                source: "polling",
+              }
             );
 
             if (typeof document !== "undefined" && document.hidden) {
@@ -385,7 +405,12 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
                   // Collective debounced chime using this brand's configured message sound
                   playNewMessageAlert(
                     resolveBrandSound(v.brandId, v.brandName, "message"),
-                    v.brandName
+                    v.brandName,
+                    {
+                      reason: "New live chat message (Polling Sync)",
+                      detail: `${getVisitorDisplayName(v)}: "${(v.lastMessage.content || "Attachment/Message").slice(0, 80)}"`,
+                      source: "polling",
+                    }
                   );
 
                   if (typeof document !== "undefined" && document.hidden) {
@@ -526,7 +551,12 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
         if (!isAssignedToOther && now - lastSeenAt > 1200) {
           playNewMessageAlert(
             resolveBrandSound(targetVisitor?.brandId || msg.brandId, targetVisitor?.brandName || msg.brandName, "message"),
-            targetVisitor?.brandName || msg.brandName
+            targetVisitor?.brandName || msg.brandName,
+            {
+              reason: "New live chat message (WebSocket)",
+              detail: `${msg.senderName || targetVisitor?.authorName || "Visitor"}: "${(msg.content || "Attachment/Message").slice(0, 80)}"`,
+              source: "websocket",
+            }
           );
           if (typeof document !== "undefined" && document.hidden) {
             showDesktopNotification(`New message from ${msg.senderName || "Visitor"}`, {
@@ -657,7 +687,12 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
       if (isForCurrentUser) {
         setUnreadEmailsCount((prev) => prev + 1);
         const soundName = resolveBrandSound(payload?.brandId, payload?.brandName, "message");
-        playNewMessageAlert(soundName as any);
+        playNewMessageAlert(soundName as any, payload?.brandName, {
+          reason: "New inbound email received",
+          detail: `${payload?.authorName || payload?.authorEmail || "Prospect"} — ${payload?.subject || "Inbox Email"}`,
+          source: "websocket",
+          categoryOverride: "email",
+        });
         showDesktopNotification(
           `New Email from ${payload?.authorName || payload?.authorEmail || "Prospect"}`,
           payload?.subject || payload?.snippet || "New message in Inbox"

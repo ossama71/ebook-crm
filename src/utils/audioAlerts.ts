@@ -6,10 +6,214 @@ let isAudioUnlocked = false;
 let unlockedAudioEl: HTMLAudioElement | null = null;
 const audioReadyListeners = new Set<(ready: boolean) => void>();
 
-function notifyAudioReady(ready: boolean) {
-  audioReadyListeners.forEach(cb => {
+export type SoundLogCategory =
+  | "visitor"
+  | "message"
+  | "email"
+  | "chat"
+  | "csat"
+  | "call"
+  | "preview"
+  | "test";
+
+export type SoundLogOutcome = "played" | "muted" | "debounced" | "blocked";
+
+export type SoundLogSource =
+  | "polling"
+  | "websocket"
+  | "radar"
+  | "call"
+  | "settings"
+  | "manual"
+  | "unknown";
+
+export interface SoundDebugEntry {
+  id: string;
+  timestamp: number;
+  category: SoundLogCategory;
+  presetId: string;
+  presetLabel: string;
+  reason: string;
+  detail?: string;
+  brandName?: string;
+  outcome: SoundLogOutcome;
+  source: SoundLogSource;
+}
+
+export interface SoundAlertReasonInfo {
+  reason?: string;
+  detail?: string;
+  brandName?: string;
+  source?: SoundLogSource;
+  categoryOverride?: SoundLogCategory;
+  bypassDebounce?: boolean;
+}
+
+const SOUND_MUTED_STORAGE_KEY = "publishflow_sound_muted";
+const SOUND_LOG_STORAGE_KEY = "publishflow_sound_debug_log";
+const MAX_SOUND_LOG_ENTRIES = 200;
+
+let soundMutedCache: boolean | null = null;
+let soundLogCache: SoundDebugEntry[] | null = null;
+let storageListenerAttached = false;
+
+const soundStateListeners = new Set<(state: { ready: boolean; muted: boolean }) => void>();
+const soundLogListeners = new Set<(entries: SoundDebugEntry[]) => void>();
+
+function readMutedFromStorage(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(SOUND_MUTED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function readLogsFromStorage(): SoundDebugEntry[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(SOUND_LOG_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_SOUND_LOG_ENTRIES) : [];
+  } catch {
+    return [];
+  }
+}
+
+function ensureStorageSync() {
+  if (typeof window === "undefined" || storageListenerAttached) return;
+  storageListenerAttached = true;
+  window.addEventListener("storage", (e) => {
+    if (e.key === SOUND_MUTED_STORAGE_KEY) {
+      soundMutedCache = e.newValue === "true";
+      if (soundMutedCache) {
+        stopCallTones();
+        try { window.speechSynthesis?.cancel(); } catch {}
+      }
+      notifySoundState();
+    } else if (e.key === SOUND_LOG_STORAGE_KEY) {
+      soundLogCache = readLogsFromStorage();
+      notifySoundLogs();
+    }
+  });
+}
+
+export function isSoundMuted(): boolean {
+  if (typeof window === "undefined") return false;
+  ensureStorageSync();
+  if (soundMutedCache === null) {
+    soundMutedCache = readMutedFromStorage();
+  }
+  return soundMutedCache;
+}
+
+function notifySoundState() {
+  const ready = isAudioReady();
+  const muted = isSoundMuted();
+  audioReadyListeners.forEach((cb) => {
     try { cb(ready); } catch {}
   });
+  soundStateListeners.forEach((cb) => {
+    try { cb({ ready, muted }); } catch {}
+  });
+}
+
+function notifySoundLogs() {
+  const snapshot = getSoundDebugLogs();
+  soundLogListeners.forEach((cb) => {
+    try { cb(snapshot); } catch {}
+  });
+}
+
+export function getSoundState(): { ready: boolean; muted: boolean } {
+  return { ready: isAudioReady(), muted: isSoundMuted() };
+}
+
+export function subscribeSoundState(
+  cb: (state: { ready: boolean; muted: boolean }) => void
+): () => void {
+  ensureStorageSync();
+  soundStateListeners.add(cb);
+  return () => {
+    soundStateListeners.delete(cb);
+  };
+}
+
+export function getSoundDebugLogs(): SoundDebugEntry[] {
+  if (typeof window === "undefined") return [];
+  ensureStorageSync();
+  if (soundLogCache === null) {
+    soundLogCache = readLogsFromStorage();
+  }
+  return soundLogCache;
+}
+
+export function subscribeSoundLogs(cb: (entries: SoundDebugEntry[]) => void): () => void {
+  ensureStorageSync();
+  soundLogListeners.add(cb);
+  return () => {
+    soundLogListeners.delete(cb);
+  };
+}
+
+export function clearSoundDebugLogs(): void {
+  soundLogCache = [];
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(SOUND_LOG_STORAGE_KEY);
+    } catch {}
+  }
+  notifySoundLogs();
+}
+
+function appendSoundDebugLog(
+  entry: Omit<SoundDebugEntry, "id" | "timestamp">
+): void {
+  if (typeof window === "undefined") return;
+  const current = getSoundDebugLogs();
+  const nextEntry: SoundDebugEntry = {
+    id: `snd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: Date.now(),
+    ...entry,
+  };
+  const next = [nextEntry, ...current].slice(0, MAX_SOUND_LOG_ENTRIES);
+  soundLogCache = next;
+  try {
+    window.localStorage.setItem(SOUND_LOG_STORAGE_KEY, JSON.stringify(next));
+  } catch {}
+  notifySoundLogs();
+}
+
+export function setSoundMuted(muted: boolean): void {
+  soundMutedCache = Boolean(muted);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(SOUND_MUTED_STORAGE_KEY, soundMutedCache ? "true" : "false");
+    } catch {}
+  }
+  if (soundMutedCache) {
+    stopCallTones();
+    try {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {}
+  }
+  notifySoundState();
+}
+
+export function toggleSoundMuted(): boolean {
+  const nextMuted = !isSoundMuted();
+  setSoundMuted(nextMuted);
+  if (!nextMuted) {
+    performGestureUnlock(true, "Unmuted & Enabled Sound Alerts");
+  }
+  return nextMuted;
+}
+
+function notifyAudioReady(_ready: boolean) {
+  notifySoundState();
 }
 
 export function isAudioReady(): boolean {
@@ -48,19 +252,34 @@ function getAudioContext(): AudioContext | null {
  * Plays a 1-sample silent buffer + silent WAV on a persistent HTMLAudioElement
  * inside a user gesture so both Web Audio and background-tab HTML5 Audio stay unlocked.
  */
-function performGestureUnlock(withFeedbackTone = false) {
+function performGestureUnlock(withFeedbackTone = false, reasonLabel = "Sound Unlocked / Manual Test") {
   if (typeof window === "undefined") return;
   try {
+    const playFeedback = () => {
+      if (!withFeedbackTone || isSoundMuted()) return;
+      lastChimeByCategory.visitor = 0;
+      lastGlobalChimeAt = 0;
+      playPresetInternal(findSoundPreset("doorbell", "visitor"), "test", {
+        bypassDebounce: true,
+        reason: reasonLabel,
+        source: "manual",
+      });
+    };
+
     const ctx = getAudioContext();
     if (ctx) {
       if (ctx.state === "suspended") {
         ctx.resume().then(() => {
           isAudioUnlocked = true;
           notifyAudioReady(true);
-        }).catch(() => {});
+          playFeedback();
+        }).catch(() => {
+          playFeedback();
+        });
       } else if (ctx.state === "running") {
         isAudioUnlocked = true;
         notifyAudioReady(true);
+        playFeedback();
       }
 
       try {
@@ -70,6 +289,8 @@ function performGestureUnlock(withFeedbackTone = false) {
         src.connect(ctx.destination);
         src.start(0);
       } catch {}
+    } else {
+      playFeedback();
     }
 
     // Pre-warm a single persistent HTMLAudioElement during the user gesture
@@ -85,16 +306,14 @@ function performGestureUnlock(withFeedbackTone = false) {
         notifyAudioReady(true);
       }).catch(() => {});
     }
-
-    if (withFeedbackTone) {
-      lastChimeByCategory.visitor = 0;
-      playVisitorOnlineAlert();
-    }
   } catch {}
 }
 
 export function unlockAudioManually(): void {
-  performGestureUnlock(true);
+  if (isSoundMuted()) {
+    setSoundMuted(false);
+  }
+  performGestureUnlock(true, "Manual Enable / Sound Test");
 }
 
 /**
@@ -482,22 +701,61 @@ function findSoundPreset(presetId: string | undefined, category: "visitor" | "me
 
 function playPresetInternal(
   preset: SoundPresetDefinition,
-  category: "visitor" | "message" | "chat",
-  options?: { bypassDebounce?: boolean; brandName?: string }
+  category: "visitor" | "message" | "chat" | "test",
+  options?: SoundAlertReasonInfo
 ) {
   const now = Date.now();
-  const minGap = DEBOUNCE_MS_BY_CATEGORY[category];
-  if (
-    !options?.bypassDebounce &&
-    (now - lastChimeByCategory[category] < minGap || now - lastGlobalChimeAt < GLOBAL_CHIME_COOLDOWN_MS)
-  ) {
+  const effectiveCategory: SoundLogCategory = options?.categoryOverride || category;
+  const reasonLabel =
+    options?.reason ||
+    (effectiveCategory === "visitor"
+      ? "Visitor alert"
+      : effectiveCategory === "email"
+      ? "Inbound email alert"
+      : effectiveCategory === "message"
+      ? "New message alert"
+      : effectiveCategory === "chat"
+      ? "Inbound chat alert"
+      : "Test sound");
+
+  if (isSoundMuted()) {
+    appendSoundDebugLog({
+      category: effectiveCategory,
+      presetId: preset.id,
+      presetLabel: preset.label,
+      reason: reasonLabel,
+      detail: options?.detail,
+      brandName: options?.brandName,
+      outcome: "muted",
+      source: options?.source || "unknown",
+    });
     return;
   }
-  lastChimeByCategory[category] = now;
+
+  const bucketKey: "visitor" | "message" | "chat" =
+    category === "test" ? "visitor" : category;
+  const minGap = DEBOUNCE_MS_BY_CATEGORY[bucketKey];
+  if (
+    !options?.bypassDebounce &&
+    (now - lastChimeByCategory[bucketKey] < minGap || now - lastGlobalChimeAt < GLOBAL_CHIME_COOLDOWN_MS)
+  ) {
+    appendSoundDebugLog({
+      category: effectiveCategory,
+      presetId: preset.id,
+      presetLabel: preset.label,
+      reason: reasonLabel,
+      detail: options?.detail,
+      brandName: options?.brandName,
+      outcome: "debounced",
+      source: options?.source || "unknown",
+    });
+    return;
+  }
+  lastChimeByCategory[bucketKey] = now;
   lastGlobalChimeAt = now;
 
   const getFallbackUri = () => {
-    const cacheKey = `${category}:${preset.id}`;
+    const cacheKey = `${bucketKey}:${preset.id}`;
     if (!cachedPresetWavUris.has(cacheKey) && typeof window !== "undefined") {
       cachedPresetWavUris.set(cacheKey, generateWavDataUri(preset.wavNotes));
     }
@@ -521,6 +779,16 @@ function playPresetInternal(
         osc.start(audioNow + time);
         osc.stop(audioNow + time + dur + 0.05);
       });
+      appendSoundDebugLog({
+        category: effectiveCategory,
+        presetId: preset.id,
+        presetLabel: preset.label,
+        reason: reasonLabel,
+        detail: options?.detail,
+        brandName: options?.brandName,
+        outcome: "played",
+        source: options?.source || "unknown",
+      });
     } else {
       if (ctx && ctx.state === "suspended") {
         ctx.resume().then(() => {
@@ -530,11 +798,39 @@ function playPresetInternal(
       }
       const uri = getFallbackUri();
       if (uri) {
-        playHtml5Audio(uri);
+        let recorded = false;
+        playHtml5Audio(uri, () => {
+          if (!recorded) {
+            recorded = true;
+            appendSoundDebugLog({
+              category: effectiveCategory,
+              presetId: preset.id,
+              presetLabel: preset.label,
+              reason: reasonLabel,
+              detail: options?.detail ? `${options.detail} (Autoplay blocked until page click)` : "Autoplay blocked until page click",
+              brandName: options?.brandName,
+              outcome: "blocked",
+              source: options?.source || "unknown",
+            });
+          }
+        });
+        if (!recorded) {
+          recorded = true;
+          appendSoundDebugLog({
+            category: effectiveCategory,
+            presetId: preset.id,
+            presetLabel: preset.label,
+            reason: reasonLabel,
+            detail: options?.detail,
+            brandName: options?.brandName,
+            outcome: "played",
+            source: options?.source || "unknown",
+          });
+        }
       }
     }
 
-    if (preset.speechPhrase) {
+    if (preset.speechPhrase && !isSoundMuted()) {
       speakVoiceAnnouncement(preset.speechPhrase, options?.brandName);
     }
   } catch (err) {
@@ -552,33 +848,63 @@ export function playAlertPresetPreview(
 ) {
   performGestureUnlock(false);
   const preset = findSoundPreset(presetId, category);
-  playPresetInternal(preset, category, { bypassDebounce: true, brandName });
+  playPresetInternal(preset, category, {
+    bypassDebounce: true,
+    brandName,
+    reason: `Settings sound preview (${category})`,
+    source: "settings",
+    categoryOverride: "preview",
+  });
 }
 
 /**
  * Sound 1: NEW CHAT / INBOUND VISITOR QUEUE ALERT
  */
-export function playNewChatAlert(presetId = "welcome_arp", brandName?: string) {
+export function playNewChatAlert(
+  presetId = "welcome_arp",
+  brandName?: string,
+  info?: SoundAlertReasonInfo
+) {
   const preset = findSoundPreset(presetId, "visitor");
-  playPresetInternal(preset, "chat", { brandName });
+  playPresetInternal(preset, "chat", {
+    brandName,
+    reason: "New inbound live chat",
+    ...info,
+  });
 }
 
 /**
  * Sound: VISITOR / LEAD ARRIVED OR RETURNED ONLINE ALERT
  * Uses each brand's configured visitor sound preset (default: Dual-Tone Doorbell).
  */
-export function playVisitorOnlineAlert(presetId = "doorbell", brandName?: string) {
+export function playVisitorOnlineAlert(
+  presetId = "doorbell",
+  brandName?: string,
+  info?: SoundAlertReasonInfo
+) {
   const preset = findSoundPreset(presetId, "visitor");
-  playPresetInternal(preset, "visitor", { brandName });
+  playPresetInternal(preset, "visitor", {
+    brandName,
+    reason: "Visitor online / arrived",
+    ...info,
+  });
 }
 
 /**
  * Sound 2: NEW MESSAGE ALERT
  * Uses each brand's configured message sound preset (default: Crisp Message Pulse).
  */
-export function playNewMessageAlert(presetId = "chime_pulse", brandName?: string) {
+export function playNewMessageAlert(
+  presetId = "chime_pulse",
+  brandName?: string,
+  info?: SoundAlertReasonInfo
+) {
   const preset = findSoundPreset(presetId, "message");
-  playPresetInternal(preset, "message", { brandName });
+  playPresetInternal(preset, "message", {
+    brandName,
+    reason: "New message / alert",
+    ...info,
+  });
 }
 
 /**
@@ -586,7 +912,31 @@ export function playNewMessageAlert(presetId = "chime_pulse", brandName?: string
  * Urgent descending two-tone alarm (A5 -> D5 -> A5 -> D5)
  * Distinct, high-priority warning alerting supervisors that an author gave a negative rating (<= 2 stars).
  */
-export function playNegativeCsatAlert() {
+export function playNegativeCsatAlert(info?: SoundAlertReasonInfo) {
+  const reasonLabel = info?.reason || "Negative CSAT supervisor alarm";
+  if (isSoundMuted()) {
+    appendSoundDebugLog({
+      category: "csat",
+      presetId: "negative_csat_alarm",
+      presetLabel: "Negative CSAT Alarm",
+      reason: reasonLabel,
+      detail: info?.detail,
+      brandName: info?.brandName,
+      outcome: "muted",
+      source: info?.source || "radar",
+    });
+    return;
+  }
+  appendSoundDebugLog({
+    category: "csat",
+    presetId: "negative_csat_alarm",
+    presetLabel: "Negative CSAT Alarm",
+    reason: reasonLabel,
+    detail: info?.detail,
+    brandName: info?.brandName,
+    outcome: "played",
+    source: info?.source || "radar",
+  });
   runWithAudioContext(ctx => {
     const now = ctx.currentTime;
     const tones = [
@@ -634,6 +984,7 @@ export function stopCallTones(): void {
 }
 
 function playSingleRingBurst(isIncoming: boolean) {
+  if (isSoundMuted()) return;
   const notes = isIncoming
     ? [
         { freq: 659.25, dur: 0.14, vol: 0.35 },
@@ -684,8 +1035,31 @@ function playSingleRingBurst(isIncoming: boolean) {
 }
 
 /** Starts repeating incoming voice call ringtone (used on website visitor side). */
-export function startIncomingCallRingtone(): () => void {
+export function startIncomingCallRingtone(info?: SoundAlertReasonInfo): () => void {
   stopCallTones();
+  if (isSoundMuted()) {
+    appendSoundDebugLog({
+      category: "call",
+      presetId: "incoming_call_ringtone",
+      presetLabel: "Incoming Call Ringtone",
+      reason: info?.reason || "Incoming voice call ringtone",
+      detail: info?.detail,
+      brandName: info?.brandName,
+      outcome: "muted",
+      source: info?.source || "call",
+    });
+    return stopCallTones;
+  }
+  appendSoundDebugLog({
+    category: "call",
+    presetId: "incoming_call_ringtone",
+    presetLabel: "Incoming Call Ringtone",
+    reason: info?.reason || "Incoming voice call ringtone",
+    detail: info?.detail,
+    brandName: info?.brandName,
+    outcome: "played",
+    source: info?.source || "call",
+  });
   playSingleRingBurst(true);
   activeCallToneInterval = setInterval(() => {
     playSingleRingBurst(true);
@@ -694,8 +1068,31 @@ export function startIncomingCallRingtone(): () => void {
 }
 
 /** Starts subtle repeating ringback pulse while waiting for visitor to accept. */
-export function startOutgoingRingbackTone(): () => void {
+export function startOutgoingRingbackTone(info?: SoundAlertReasonInfo): () => void {
   stopCallTones();
+  if (isSoundMuted()) {
+    appendSoundDebugLog({
+      category: "call",
+      presetId: "outgoing_ringback",
+      presetLabel: "Outgoing Call Ringback",
+      reason: info?.reason || "Outgoing voice call ringback",
+      detail: info?.detail,
+      brandName: info?.brandName,
+      outcome: "muted",
+      source: info?.source || "call",
+    });
+    return stopCallTones;
+  }
+  appendSoundDebugLog({
+    category: "call",
+    presetId: "outgoing_ringback",
+    presetLabel: "Outgoing Call Ringback",
+    reason: info?.reason || "Outgoing voice call ringback",
+    detail: info?.detail,
+    brandName: info?.brandName,
+    outcome: "played",
+    source: info?.source || "call",
+  });
   playSingleRingBurst(false);
   activeCallToneInterval = setInterval(() => {
     playSingleRingBurst(false);

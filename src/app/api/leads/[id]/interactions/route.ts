@@ -126,7 +126,8 @@ export async function POST(
     const notesForAi = rawDetailsStr
       .replace(/(?:\s*•\s*)?Duration:\s*\d+s\s*$/i, "")
       .trim();
-    const contentToSummarize = cleanRawTranscript || (notesForAi.length >= 25 ? notesForAi : "");
+    const contentToSummarize =
+      cleanRawTranscript || (notesForAi.length >= 4 ? notesForAi : "");
 
     if (!summary?.trim() && !outcome?.trim() && !cleanRawTranscript && !rawDetailsStr) {
       return NextResponse.json({ success: false, error: "Interaction outcome, summary, or transcript is required" }, { status: 400 });
@@ -194,7 +195,7 @@ export async function POST(
       repRealName: attr.repRealName,
       pseudonym: attr.pseudonym,
       actorName: attr.actorName,
-      rawTranscript: cleanRawTranscript || (notesForAi.length >= 25 ? notesForAi : null),
+      rawTranscript: cleanRawTranscript || (notesForAi.length >= 4 ? notesForAi : null),
       aiSummaryPointsJson:
         aiSummaryResult && aiSummaryResult.points.length > 0
           ? JSON.stringify(aiSummaryResult.points)

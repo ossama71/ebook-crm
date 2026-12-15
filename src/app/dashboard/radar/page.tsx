@@ -450,7 +450,12 @@ export default function RadarPage() {
                   canHearAlert &&
                   currentFloorSettings?.negativeCsatAlertSound !== false
                 ) {
-                  playNegativeCsatAlert();
+                  playNegativeCsatAlert({
+                    reason: `Negative CSAT Rating (${v.csatRating}★)`,
+                    detail: `${v.authorName || "Visitor"} rated ${v.csatRating}★`,
+                    brandName: v.brandName || undefined,
+                    source: "radar",
+                  });
                 }
               }
             }

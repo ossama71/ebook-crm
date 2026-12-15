@@ -173,13 +173,20 @@ async function callGeminiOnce(params: {
     payload.systemInstruction = { parts: [{ text: params.systemPrompt.trim() }] };
   }
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  return { res, data };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function generateAiText(params: GenerateAiParams): Promise<GenerateAiResult> {
@@ -206,50 +213,79 @@ export async function generateAiText(params: GenerateAiParams): Promise<Generate
   let outputTokens = 0;
 
   if (provider === "gemini") {
-    let { res, data } = await callGeminiOnce({
-      model,
-      apiKey: resolved.apiKey,
-      prompt: params.prompt,
-      systemPrompt: sysPrompt,
-      temperature,
-      maxTokens,
-      jsonMode: params.jsonMode,
-    });
+    const candidateModels = Array.from(
+      new Set([
+        model === "gemini-2.5-flash-lite" || model === "gemini-2.5-flash"
+          ? "gemini-3.5-flash-lite"
+          : model,
+        "gemini-flash-lite-latest",
+        "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite",
+      ])
+    );
 
-    // Transparent upgrade if caller configured legacy retired gemini-2.5-flash-lite
-    if (res.status === 404 && model === "gemini-2.5-flash-lite") {
-      model = "gemini-3.5-flash-lite";
-      const retry = await callGeminiOnce({
-        model,
-        apiKey: resolved.apiKey,
-        prompt: params.prompt,
-        systemPrompt: sysPrompt,
-        temperature,
-        maxTokens,
-        jsonMode: params.jsonMode,
-      });
-      res = retry.res;
-      data = retry.data;
+    let finalData: any = null;
+    let lastErrMsg = "Gemini API request failed";
+
+    for (let idx = 0; idx < candidateModels.length; idx++) {
+      const candidate = candidateModels[idx];
+      try {
+        const attempt = await callGeminiOnce({
+          model: candidate,
+          apiKey: resolved.apiKey,
+          prompt: params.prompt,
+          systemPrompt: sysPrompt,
+          temperature,
+          maxTokens,
+          jsonMode: params.jsonMode,
+        });
+
+        if (attempt.res.ok) {
+          model = candidate;
+          finalData = attempt.data;
+          break;
+        }
+
+        lastErrMsg =
+          attempt.data?.error?.message ||
+          `Gemini API returned HTTP ${attempt.res.status}`;
+
+        const retryable =
+          attempt.res.status === 404 ||
+          attempt.res.status === 429 ||
+          attempt.res.status >= 500;
+        if (!retryable) {
+          break;
+        }
+      } catch (fetchErr: any) {
+        lastErrMsg =
+          fetchErr?.name === "AbortError"
+            ? `Gemini model ${candidate} timed out`
+            : fetchErr?.message || lastErrMsg;
+      }
+
+      if (idx < candidateModels.length - 1) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
     }
 
-    if (!res.ok) {
-      const msg = data?.error?.message || `Gemini API returned HTTP ${res.status}`;
+    if (!finalData) {
       await prisma.aiSettings
         .update({
           where: { id: "global-ai-settings" },
-          data: { lastError: msg },
+          data: { lastError: lastErrMsg },
         })
         .catch(() => {});
-      throw new Error(msg);
+      throw new Error(lastErrMsg);
     }
 
-    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const parts = finalData?.candidates?.[0]?.content?.parts || [];
     text = parts
       .map((p: any) => p?.text || "")
       .join("")
       .trim();
-    inputTokens = Number(data?.usageMetadata?.promptTokenCount) || 0;
-    outputTokens = Number(data?.usageMetadata?.candidatesTokenCount) || 0;
+    inputTokens = Number(finalData?.usageMetadata?.promptTokenCount) || 0;
+    outputTokens = Number(finalData?.usageMetadata?.candidatesTokenCount) || 0;
   } else if (provider === "openai") {
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",

@@ -76,6 +76,11 @@ const SettingsTab = dynamic(() => import("@/app/dashboard/settings/page"), {
   loading: () => <TabLoadingFallback title="Settings" />,
 });
 
+const SoundTestTab = dynamic(() => import("@/app/dashboard/sound-test/page"), {
+  ssr: false,
+  loading: () => <TabLoadingFallback title="Sound Log" />,
+});
+
 interface TabConfig {
   component: React.ComponentType;
   isFullBleed: boolean;
@@ -95,6 +100,7 @@ const TABS: Record<string, TabConfig> = {
   "/dashboard/qa": { component: QATab, isFullBleed: false, title: "QA" },
   "/dashboard/notifications": { component: NotificationsTab, isFullBleed: false, title: "Notifications" },
   "/dashboard/settings": { component: SettingsTab, isFullBleed: false, title: "Settings" },
+  "/dashboard/sound-test": { component: SoundTestTab, isFullBleed: false, title: "Sound Log (Test)" },
 };
 
 export function DashboardTabsContainer({

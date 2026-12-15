@@ -120,6 +120,17 @@ export function ExpandableLeadCardDetails({
   const [completingStepId, setCompletingStepId] = useState<string | null>(null);
   const [movingStageBusy, setMovingStageBusy] = useState(false);
   const [markingWonBusy, setMarkingWonBusy] = useState(false);
+  const [expandedInteractionIds, setExpandedInteractionIds] = useState<Set<string>>(new Set());
+  const [showAllInteractions, setShowAllInteractions] = useState(false);
+
+  const toggleInteractionExpanded = (id: string) => {
+    setExpandedInteractionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const toggleSection = (key: DetailSectionKey) => {
     setOpenSections((prev) => {
@@ -948,144 +959,234 @@ export function ExpandableLeadCardDetails({
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {interactions.slice(0, 6).map((inter) => {
+                  {(showAllInteractions ? interactions : interactions.slice(0, 6)).map((inter) => {
                     const Icon = getInteractionIcon(inter.type);
+                    const isRowExpanded = expandedInteractionIds.has(inter.id);
+                    let points: string[] = [];
+                    if (inter.aiSummaryPointsJson) {
+                      try {
+                        const parsed = JSON.parse(inter.aiSummaryPointsJson);
+                        if (Array.isArray(parsed)) points = parsed.map(String).filter(Boolean);
+                      } catch {}
+                    }
+                    const summaryLine =
+                      points[0] ||
+                      (inter.details
+                        ? inter.details
+                            .split(/\r?\n/)
+                            .map((l) => l.replace(/^[•\-\*]\s+/, "").trim())
+                            .find(Boolean) || ""
+                        : "");
+                    const hasExpandableDetail = Boolean(
+                      inter.rawTranscript?.trim() ||
+                        points.length > 1 ||
+                        (inter.details && inter.details.trim().length > summaryLine.length + 8)
+                    );
+                    const transcriptHeading = /call/i.test(inter.channel)
+                      ? "Call Transcript / Notes"
+                      : /chat/i.test(inter.channel)
+                      ? "Website Chat Transcript"
+                      : /sms|text/i.test(inter.channel)
+                      ? "Text / SMS Messages"
+                      : /email/i.test(inter.channel)
+                      ? "Full Email Content"
+                      : "Full Transcript / Content";
+
                     return (
                       <div
                         key={inter.id}
-                        className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-2"
+                        className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
                       >
-                        <div className="flex items-start gap-2 min-w-0">
-                          <div className="w-6 h-6 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-700 shrink-0 mt-0.5">
-                            <Icon className="w-3 h-3" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-slate-900">{inter.summary}</span>
-                              {inter.outcome && inter.outcome !== "N/A" && (
-                                <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-white border border-slate-200 text-slate-600">
-                                  {inter.outcome}
-                                </span>
-                              )}
-                              {inter.sentiment && inter.sentiment !== "N/A" && (
-                                <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-sky-50 border border-sky-200 text-sky-800">
-                                  {inter.sentiment}
-                                </span>
-                              )}
-                              {inter.objectionCategory &&
-                                inter.objectionCategory !== "N/A" &&
-                                inter.objectionCategory !== "None / No Objection" && (
-                                  <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-amber-800">
-                                    Objection: {inter.objectionCategory}
-                                  </span>
-                                )}
-                              {inter.campaignSegment &&
-                                inter.campaignSegment !== "N/A" &&
-                                inter.campaignSegment !== "No Campaign Needed" && (
-                                  <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-indigo-50 border border-indigo-200 text-indigo-700">
-                                    {inter.campaignSegment}
-                                  </span>
-                                )}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <div className="w-6 h-6 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-700 shrink-0 mt-0.5">
+                              <Icon className="w-3 h-3" />
                             </div>
-                            {(() => {
-                              let points: string[] = [];
-                              if (inter.aiSummaryPointsJson) {
-                                try {
-                                  const parsed = JSON.parse(inter.aiSummaryPointsJson);
-                                  if (Array.isArray(parsed)) points = parsed.map(String).filter(Boolean);
-                                } catch {}
-                              }
-                              if (points.length > 0) {
-                                return (
-                                  <ul className="mt-1 space-y-0.5">
-                                    {points.slice(0, 4).map((pt, pIdx) => (
-                                      <li
-                                        key={pIdx}
-                                        className="flex items-start gap-1 text-[11px] text-slate-600 leading-snug"
-                                      >
-                                        <CheckCircle2 className="w-3 h-3 text-indigo-500 shrink-0 mt-0.5" />
-                                        <span>{pt}</span>
-                                      </li>
-                                    ))}
-                                    {points.length > 4 && (
-                                      <li className="text-[10px] text-indigo-600 font-semibold pl-4">
-                                        +{points.length - 4} more summary point(s)
-                                      </li>
-                                    )}
-                                  </ul>
-                                );
-                              }
-                              return inter.details ? (
-                                <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2 whitespace-pre-wrap">
-                                  {inter.details}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-slate-900">{inter.summary}</span>
+                                {inter.outcome && inter.outcome !== "N/A" && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-white border border-slate-200 text-slate-600">
+                                    {inter.outcome}
+                                  </span>
+                                )}
+                                {inter.sentiment && inter.sentiment !== "N/A" && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-sky-50 border border-sky-200 text-sky-800">
+                                    {inter.sentiment}
+                                  </span>
+                                )}
+                                {inter.objectionCategory &&
+                                  inter.objectionCategory !== "N/A" &&
+                                  inter.objectionCategory !== "None / No Objection" && (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                                      Objection: {inter.objectionCategory}
+                                    </span>
+                                  )}
+                                {inter.campaignSegment &&
+                                  inter.campaignSegment !== "N/A" &&
+                                  inter.campaignSegment !== "No Campaign Needed" && (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-indigo-50 border border-indigo-200 text-indigo-700">
+                                      {inter.campaignSegment}
+                                    </span>
+                                  )}
+                              </div>
+
+                              {/* Concise 1-line Summary when collapsed */}
+                              {!isRowExpanded && summaryLine && (
+                                <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-1">
+                                  {summaryLine}
                                 </p>
-                              ) : null;
-                            })()}
-                            <span className="text-[10px] text-slate-500 font-medium block mt-1">
-                              {inter.channel}
-                              {" • "}
-                              <strong className="text-slate-700">{inter.brandName || lead.brandName}</strong>
-                              {" • "}
-                              {inter.direction === "inbound" &&
-                              (inter.type === "email_received" ||
-                                inter.type === "website_chat" ||
-                                inter.type === "sms_inbound") &&
-                              !(inter.pseudonym || inter.repRealName)
-                                ? inter.actorName
-                                : inter.direction === "inbound" &&
+                              )}
+
+                              <div className="text-[10px] text-slate-500 font-medium flex flex-wrap items-center gap-2 mt-1">
+                                <span>
+                                  {inter.channel}
+                                  {" • "}
+                                  <strong className="text-slate-700">{inter.brandName || lead.brandName}</strong>
+                                  {" • "}
+                                  {inter.direction === "inbound" &&
                                   (inter.type === "email_received" ||
                                     inter.type === "website_chat" ||
-                                    inter.type === "sms_inbound")
-                                ? `${lead.authorName} -> ${inter.pseudonym || ""}${
-                                    inter.repRealName ? ` (${inter.repRealName})` : ""
-                                  }`
-                                : `By ${formatRepFromStaffList(
-                                    inter.actorName,
-                                    users,
-                                    inter.brandName || lead.brandName,
-                                    lead.closerId
-                                  )}`}
-                            </span>
+                                    inter.type === "sms_inbound") &&
+                                  !(inter.pseudonym || inter.repRealName)
+                                    ? inter.actorName
+                                    : inter.direction === "inbound" &&
+                                      (inter.type === "email_received" ||
+                                        inter.type === "website_chat" ||
+                                        inter.type === "sms_inbound")
+                                    ? `${lead.authorName} -> ${inter.pseudonym || ""}${
+                                        inter.repRealName ? ` (${inter.repRealName})` : ""
+                                      }`
+                                    : `By ${formatRepFromStaffList(
+                                        inter.actorName,
+                                        users,
+                                        inter.brandName || lead.brandName,
+                                        lead.closerId
+                                      )}`}
+                                </span>
+
+                                {hasExpandableDetail && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleInteractionExpanded(inter.id)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 text-[10px] font-bold text-indigo-700 cursor-pointer transition"
+                                  >
+                                    <ChevronRight
+                                      className={`w-3 h-3 transition-transform duration-150 ${
+                                        isRowExpanded ? "rotate-90" : ""
+                                      }`}
+                                    />
+                                    <span>
+                                      {isRowExpanded
+                                        ? "Hide Details"
+                                        : inter.rawTranscript?.trim()
+                                        ? "Read Transcript & Summary"
+                                        : "Expand Summary"}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                        <span className="text-[10px] text-slate-400 shrink-0 flex items-center gap-1 text-right">
-                          <Clock className="w-2.5 h-2.5 shrink-0" />
-                          <span>
-                            {(() => {
-                              const rawDate = inter.occurredAtRaw || inter.occurredAt;
-                              let crmFormatted = inter.occurredAt;
-                              try {
-                                const parsed = new Date(rawDate);
-                                if (!Number.isNaN(parsed.getTime())) {
-                                  crmFormatted = parsed.toLocaleString([], {
-                                    month: "short",
-                                    day: "numeric",
-                                    hour: "numeric",
-                                    minute: "2-digit",
-                                  });
-                                }
-                              } catch {}
-                              const clientTime =
-                                inter.clientLocalTimeLabel ||
-                                formatClientLocalTime(rawDate, lead).clientTimeLabel;
-                              return clientTime
-                                ? `${crmFormatted} (Client: ${clientTime})`
-                                : crmFormatted;
-                            })()}
+
+                          <span className="text-[10px] text-slate-400 shrink-0 flex items-center gap-1 text-right">
+                            <Clock className="w-2.5 h-2.5 shrink-0" />
+                            <span>
+                              {(() => {
+                                const rawDate = inter.occurredAtRaw || inter.occurredAt;
+                                let crmFormatted = inter.occurredAt;
+                                try {
+                                  const parsed = new Date(rawDate);
+                                  if (!Number.isNaN(parsed.getTime())) {
+                                    crmFormatted = parsed.toLocaleString([], {
+                                      month: "short",
+                                      day: "numeric",
+                                      hour: "numeric",
+                                      minute: "2-digit",
+                                    });
+                                  }
+                                } catch {}
+                                const clientTime =
+                                  inter.clientLocalTimeLabel ||
+                                  formatClientLocalTime(rawDate, lead).clientTimeLabel;
+                                return clientTime
+                                  ? `${crmFormatted} (Client: ${clientTime})`
+                                  : crmFormatted;
+                              })()}
+                            </span>
                           </span>
-                        </span>
+                        </div>
+
+                        {isRowExpanded && (
+                          <div className="ml-8 pt-2 border-t border-slate-200/80 space-y-2 animate-in fade-in">
+                            {points.length > 0 && (
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 block">
+                                  AI Key Summary Points
+                                </span>
+                                <ul className="space-y-0.5">
+                                  {points.map((pt, pIdx) => (
+                                    <li
+                                      key={pIdx}
+                                      className="flex items-start gap-1.5 text-[11px] text-slate-700 leading-snug"
+                                    >
+                                      <CheckCircle2 className="w-3 h-3 text-indigo-500 shrink-0 mt-0.5" />
+                                      <span>{pt}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+
+                            {inter.details && (!points.length || inter.details.trim() !== points.map((p) => `• ${p}`).join("\n")) && (
+                              <div className="space-y-0.5">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                                  Notes &amp; Details
+                                </span>
+                                <p className="text-[11px] text-slate-700 whitespace-pre-wrap leading-relaxed">
+                                  {inter.details}
+                                </p>
+                              </div>
+                            )}
+
+                            {inter.rawTranscript?.trim() && (
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                                  <FileText className="w-3 h-3" />
+                                  <span>{transcriptHeading}</span>
+                                </span>
+                                <pre className="p-2.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-700 whitespace-pre-wrap font-sans max-h-56 overflow-y-auto leading-relaxed">
+                                  {inter.rawTranscript}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
 
-                  {onOpenTimeline && interactions.length > 6 && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenTimeline(lead)}
-                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                    >
-                      View all {interactions.length} interactions in Timeline &rarr;
-                    </button>
+                  {interactions.length > 6 && (
+                    <div className="flex items-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAllInteractions((v) => !v)}
+                        className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                      >
+                        {showAllInteractions
+                          ? "Show fewer interactions"
+                          : `Show all ${interactions.length} interactions`}
+                      </button>
+                      {onOpenTimeline && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenTimeline(lead)}
+                          className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          Open Full Timeline &rarr;
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

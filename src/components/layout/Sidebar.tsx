@@ -9,7 +9,12 @@ import { useRadarNotifications } from "@/context/RadarNotificationContext";
 import { useRealtime } from "@/context/RealtimeContext";
 import { useToast } from "@/context/ToastContext";
 import { UserRole } from "@/types/auth";
-import { isAudioReady, subscribeAudioReady, unlockAudioManually } from "@/utils/audioAlerts";
+import {
+  getSoundState,
+  subscribeSoundState,
+  toggleSoundMuted,
+  unlockAudioManually,
+} from "@/utils/audioAlerts";
 import { SAAS_NAME } from "@/lib/branding";
 import { PublishFlowMark } from "@/components/common/PublishFlowLogo";
 import {
@@ -36,6 +41,7 @@ import {
   FileSignature,
   CreditCard,
   Bell,
+  FlaskConical,
 } from "lucide-react";
 
 interface NavItem {
@@ -53,12 +59,18 @@ export function Sidebar() {
   const { navigateToTab, isTabActive } = useTabNavigation();
   const [mounted, setMounted] = useState(false);
   const [soundReady, setSoundReady] = useState(false);
+  const [soundMuted, setSoundMutedState] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
 
   useEffect(() => {
     setMounted(true);
-    setSoundReady(isAudioReady());
-    const unsub = subscribeAudioReady(setSoundReady);
+    const initial = getSoundState();
+    setSoundReady(initial.ready);
+    setSoundMutedState(initial.muted);
+    const unsub = subscribeSoundState((next) => {
+      setSoundReady(next.ready);
+      setSoundMutedState(next.muted);
+    });
     return unsub;
   }, []);
 
@@ -177,6 +189,12 @@ export function Sidebar() {
       href: "/dashboard/settings",
       icon: Settings,
       activeMatch: (path: string) => path.startsWith("/dashboard/settings"),
+    },
+    {
+      label: "Sound Log (Test)",
+      href: "/dashboard/sound-test",
+      icon: FlaskConical,
+      activeMatch: (path: string) => path.startsWith("/dashboard/sound-test"),
     },
   ];
 
@@ -338,32 +356,72 @@ export function Sidebar() {
         })}
       </nav>
 
-      {/* Audio Alert Status / Unlock Bar */}
+      {/* Sound Mute / Audio Alert Control */}
       {mounted && (
         <div className="px-2 pb-[clamp(3px,0.6vh,6px)] shrink-0">
-          <button
-            type="button"
-            onClick={() => unlockAudioManually()}
-            title={soundReady ? "Notification sound active (click to test chime)" : "Browser blocked autoplay sound — click once to enable ring alerts"}
-            className={`w-full flex items-center rounded-xl text-[11px] font-semibold transition cursor-pointer ${
-              collapsed ? "justify-center p-[clamp(5px,0.9vh,8px)]" : "px-3 py-[clamp(4px,0.8vh,6px)] gap-2"
-            } ${
-              soundReady
-                ? "text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100/80 border border-emerald-200/70"
-                : "text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 animate-pulse"
-            }`}
-          >
-            {soundReady ? (
-              <Volume2 className="w-[clamp(13px,1.9vh,15px)] h-[clamp(13px,1.9vh,15px)] text-emerald-600 shrink-0" />
-            ) : (
-              <VolumeX className="w-[clamp(13px,1.9vh,15px)] h-[clamp(13px,1.9vh,15px)] text-amber-600 shrink-0" />
-            )}
-            {!collapsed && (
-              <span className="truncate">
-                {soundReady ? "Sound Alerts On" : "Enable Sound Alerts"}
-              </span>
-            )}
-          </button>
+          {soundMuted ? (
+            <button
+              type="button"
+              onClick={() => toggleSoundMuted()}
+              title="Sounds are muted — click to unmute notification alerts"
+              className={`w-full flex items-center rounded-xl text-[11px] font-semibold transition active:scale-[0.98] cursor-pointer text-rose-700 bg-rose-50/80 hover:bg-rose-100 border border-rose-200/80 ${
+                collapsed ? "justify-center p-[clamp(5px,0.9vh,8px)]" : "px-3 py-[clamp(4px,0.8vh,6px)] justify-between gap-2"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <VolumeX className="w-[clamp(13px,1.9vh,15px)] h-[clamp(13px,1.9vh,15px)] text-rose-600 shrink-0" />
+                {!collapsed && <span className="truncate">Sound Muted</span>}
+              </div>
+              {!collapsed && (
+                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white text-rose-700 border border-rose-200 shrink-0">
+                  Unmute
+                </span>
+              )}
+            </button>
+          ) : !soundReady ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => unlockAudioManually()}
+                title="Click once to unlock browser notification chimes"
+                className={`flex-1 min-w-0 flex items-center rounded-xl text-[11px] font-semibold transition active:scale-[0.98] cursor-pointer text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 ${
+                  collapsed ? "justify-center p-[clamp(5px,0.9vh,8px)]" : "px-2.5 py-[clamp(4px,0.8vh,6px)] gap-1.5"
+                }`}
+              >
+                <Volume2 className="w-[clamp(13px,1.9vh,15px)] h-[clamp(13px,1.9vh,15px)] text-amber-600 shrink-0 animate-pulse" />
+                {!collapsed && <span className="truncate">Enable Sound</span>}
+              </button>
+              {!collapsed && (
+                <button
+                  type="button"
+                  onClick={() => toggleSoundMuted()}
+                  title="Mute all notification sounds"
+                  className="p-[clamp(5px,0.8vh,7px)] rounded-xl border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 transition active:scale-[0.96] cursor-pointer shrink-0"
+                >
+                  <VolumeX className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => toggleSoundMuted()}
+              title="Notification sound active — click to mute all sounds"
+              className={`w-full flex items-center rounded-xl text-[11px] font-semibold transition active:scale-[0.98] cursor-pointer text-emerald-700 bg-emerald-50/75 hover:bg-emerald-100/80 border border-emerald-200/80 ${
+                collapsed ? "justify-center p-[clamp(5px,0.9vh,8px)]" : "px-3 py-[clamp(4px,0.8vh,6px)] justify-between gap-2"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Volume2 className="w-[clamp(13px,1.9vh,15px)] h-[clamp(13px,1.9vh,15px)] text-emerald-600 shrink-0" />
+                {!collapsed && <span className="truncate">Sound On</span>}
+              </div>
+              {!collapsed && (
+                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/90 text-slate-600 border border-emerald-200/80 shrink-0">
+                  Mute
+                </span>
+              )}
+            </button>
+          )}
         </div>
       )}
 

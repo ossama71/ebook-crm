@@ -272,7 +272,7 @@ export async function POST(
         const cleanRawTranscript = typeof rawTranscript === "string" ? rawTranscript.trim() : "";
         const cleanManualNotes = typeof manualNotes === "string" ? manualNotes.trim() : "";
         const smsContentToSummarize =
-          cleanRawTranscript || (cleanManualNotes.length >= 25 ? cleanManualNotes : "");
+          cleanRawTranscript || (cleanManualNotes.length >= 6 ? cleanManualNotes : "");
         let aiSmsSummary: Awaited<ReturnType<typeof summarizeManualTranscript>> | null = null;
         if (smsContentToSummarize) {
           aiSmsSummary = await summarizeManualTranscript({
@@ -1117,7 +1117,7 @@ export async function POST(
         const cleanCallTranscript = typeof rawTranscript === "string" ? rawTranscript.trim() : "";
         const cleanCallNotes = typeof callNotes === "string" ? callNotes.trim() : "";
         const callContentToSummarize =
-          cleanCallTranscript || (cleanCallNotes.length >= 25 ? cleanCallNotes : "");
+          cleanCallTranscript || (cleanCallNotes.length >= 4 ? cleanCallNotes : "");
         let aiCallSummary: Awaited<ReturnType<typeof summarizeManualTranscript>> | null = null;
         if (callContentToSummarize) {
           aiCallSummary = await summarizeManualTranscript({

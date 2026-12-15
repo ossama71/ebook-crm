@@ -604,6 +604,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return tabPath !== "/dashboard/settings";
     }
 
+    if (tabPath.startsWith("/dashboard/sound-test")) {
+      return true;
+    }
+
     if (role === "sales_rep") {
       // Sales Rep accesses chats, notifications, followups, cold pool, campaigns, emails, QA, and Settings (for their own persona)
       const allowed = [
