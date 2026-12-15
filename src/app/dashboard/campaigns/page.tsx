@@ -29,6 +29,7 @@ import { getLeadAttemptSummary } from "@/utils/campaignSegmentation";
 import { Portal } from "@/components/common/Portal";
 import { Skeleton, ErrorStateCard } from "@/components/common/Skeleton";
 import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
+import { stripHtmlToText } from "@/lib/emailHtml";
 import {
   Megaphone,
   Folder,
@@ -306,7 +307,7 @@ export default function CampaignsPage() {
     });
   }, [campaigns, selectedCategoryId, channelFilter]);
 
-  // Clear selection when changing category
+  // Clear selection when changing category or lead filters
   useEffect(() => {
     setSelectedLeadIds(new Set());
     if (categories.length > 0 && selectedCategoryId === "unassigned") {
@@ -315,6 +316,10 @@ export default function CampaignsPage() {
       setBulkTargetCategoryId("unassigned");
     }
   }, [selectedCategoryId, categories]);
+
+  useEffect(() => {
+    setSelectedLeadIds(new Set());
+  }, [selectedBrand, searchQuery]);
 
   const isAllFilteredSelected =
     filteredLeads.length > 0 && filteredLeads.every((l) => selectedLeadIds.has(l.id));
@@ -1110,11 +1115,6 @@ export default function CampaignsPage() {
                                     Gap: {camp.config.sendIntervalSeconds}s
                                   </span>
                                 )}
-                                {camp.channel === "email" && camp.config?.enableAbTest && (
-                                  <span className="text-[10px] font-semibold px-2 py-0.2 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
-                                    A/B Test
-                                  </span>
-                                )}
                               </div>
                               <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
                                 <span>Category: <strong className="text-slate-700">{camp.categoryName || "Unassigned"}</strong></span>
@@ -1184,6 +1184,10 @@ export default function CampaignsPage() {
                                   </span>
                                   <span className="text-[9px] text-slate-400 uppercase font-bold">Clicked</span>
                                 </div>
+                                <div className="text-center">
+                                  <span className="font-black text-violet-700 block">{camp.repliedOrPositiveCount}</span>
+                                  <span className="text-[9px] text-slate-400 uppercase font-bold">Replies</span>
+                                </div>
                               </>
                             )}
                           </div>
@@ -1194,14 +1198,14 @@ export default function CampaignsPage() {
                               type="button"
                               disabled={isRunning || camp.status === "paused"}
                               onClick={() => handleExecuteCampaign(camp)}
-                              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
                             >
                               {isRunning ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : camp.channel === "call" ? (
-                                <PhoneCall className="w-3.5 h-3.5 text-emerald-400" />
+                                <PhoneCall className="w-3.5 h-3.5 text-emerald-200" />
                               ) : (
-                                <Send className="w-3.5 h-3.5 text-sky-300" />
+                                <Send className="w-3.5 h-3.5 text-indigo-100" />
                               )}
                               <span>
                                 {camp.channel === "call"
@@ -1212,33 +1216,37 @@ export default function CampaignsPage() {
                               </span>
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingCampaign(camp);
-                                setIsCreateCampaignOpen(true);
-                              }}
-                              className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
-                              title="Edit campaign settings"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
+                            {(currentUser?.role === "owner" || currentUser?.role === "sales_lead") && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCampaign(camp);
+                                    setIsCreateCampaignOpen(true);
+                                  }}
+                                  className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
+                                  title="Edit campaign settings"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
 
-                            <button
-                              type="button"
-                              disabled={togglingCampaignId === camp.id}
-                              onClick={() => handleToggleCampaignStatus(camp)}
-                              className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                              title={togglingCampaignId === camp.id ? "Updating..." : camp.status === "paused" ? "Resume campaign" : "Pause campaign"}
-                            >
-                              {togglingCampaignId === camp.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-                              ) : camp.status === "paused" ? (
-                                <Play className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Pause className="w-3.5 h-3.5 text-amber-600" />
-                              )}
-                            </button>
+                                <button
+                                  type="button"
+                                  disabled={togglingCampaignId === camp.id}
+                                  onClick={() => handleToggleCampaignStatus(camp)}
+                                  className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                                  title={togglingCampaignId === camp.id ? "Updating..." : camp.status === "paused" ? "Resume campaign" : "Pause campaign"}
+                                >
+                                  {togglingCampaignId === camp.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+                                  ) : camp.status === "paused" ? (
+                                    <Play className="w-3.5 h-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Pause className="w-3.5 h-3.5 text-amber-600" />
+                                  )}
+                                </button>
+                              </>
+                            )}
 
                             <button
                               type="button"
@@ -1292,7 +1300,7 @@ export default function CampaignsPage() {
                                       Subject: {camp.config?.subject}
                                     </div>
                                     <p className="text-[11px] text-slate-600 whitespace-pre-wrap">
-                                      {camp.config?.body}
+                                      {stripHtmlToText(String(camp.config?.body || ""))}
                                     </p>
                                   </>
                                 )

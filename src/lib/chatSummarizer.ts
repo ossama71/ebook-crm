@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { generateAiText } from "@/lib/ai";
 import { getCurrentTenantId } from "@/lib/tenantContext";
@@ -9,6 +10,8 @@ import {
   buildCallSummaryPrompt,
   SMS_THREAD_SUMMARY_SYSTEM_PROMPT,
   buildSmsSummaryPrompt,
+  GENERAL_INTERACTION_SUMMARY_SYSTEM_PROMPT,
+  buildGeneralInteractionSummaryPrompt,
 } from "@/lib/aiPrompts";
 import { recordLeadInteraction, resolveStructuredAttribution } from "@/lib/interactionLogger";
 
@@ -16,8 +19,32 @@ export type SummaryTriggerReason =
   | "resolved"
   | "visitor_left"
   | "csat"
+  | "converted"
   | "manual_call"
   | "manual_sms";
+
+const MANUAL_SUMMARY_CACHE = new Map<
+  string,
+  {
+    result: { title: string; outcome: string | null; points: string[]; aiModel: string | null };
+    expiresAt: number;
+  }
+>();
+
+function withAiTimeout<T>(promise: Promise<T>, timeoutMs = 7000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("AI summarization timed out")), timeoutMs);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
 
 function getTenantScopedVisitorKey(visitorId: string, explicitTenantId?: string): string {
   const tenantId = explicitTenantId || getCurrentTenantId() || "omni-tenant-01";
@@ -472,9 +499,7 @@ export async function summarizeAndSaveVisitorChat(params: {
       .findUnique({ where: { id: "global-ai-settings" } })
       .catch(() => null);
 
-    if (aiSettings && !aiSettings.isEnabled) {
-      return { created: false, skipped: true, reason: "ai_disabled" };
-    }
+    const aiDisabled = Boolean(aiSettings && !aiSettings.isEnabled);
 
     const latestVisitorSummary = await prisma.chatSummary.findFirst({
       where: { visitorId, channel: "Website Chat" },
@@ -508,6 +533,14 @@ export async function summarizeAndSaveVisitorChat(params: {
             endedAt: new Date(),
           },
         });
+        if (latestVisitorSummary.interactionId) {
+          await prisma.leadInteraction
+            .update({
+              where: { id: latestVisitorSummary.interactionId },
+              data: { outcome: disposition },
+            })
+            .catch(() => {});
+        }
         return { created: false, updated: true, summary: updated };
       }
       return { created: false, skipped: true, reason: "no_new_messages" };
@@ -519,7 +552,7 @@ export async function summarizeAndSaveVisitorChat(params: {
     );
     const hasEnoughDialogue =
       unsummarizedMsgs.length >= 2 ||
-      (reason === "resolved" && unsummarizedMsgs.length >= 1 && totalChars >= 25);
+      (unsummarizedMsgs.length >= 1 && totalChars >= 25);
 
     if (!hasEnoughDialogue) {
       return { created: false, skipped: true, reason: "insufficient_dialogue" };
@@ -576,19 +609,58 @@ export async function summarizeAndSaveVisitorChat(params: {
       transcriptText,
     });
 
-    const aiResult = await generateAiText({
-      systemPrompt: CHAT_SUMMARY_SYSTEM_PROMPT,
-      prompt,
-      temperature: 0.2,
-      maxTokens: 512,
-      jsonMode: true,
-    });
+    let parsed: { title: string; outcome: string | null; points: string[] };
+    let aiModelUsed: string | null = null;
 
-    const parsed = parseAiSummaryJson(
-      aiResult.text,
-      `Conversation #${conversationNumber}`,
-      effectiveDisposition
-    );
+    if (!aiDisabled) {
+      try {
+        const aiResult = await withAiTimeout(
+          generateAiText({
+            systemPrompt: CHAT_SUMMARY_SYSTEM_PROMPT,
+            prompt,
+            temperature: 0.2,
+            maxTokens: 512,
+            jsonMode: true,
+          }),
+          7500
+        );
+        parsed = parseAiSummaryJson(
+          aiResult.text,
+          `Conversation #${conversationNumber}`,
+          effectiveDisposition
+        );
+        aiModelUsed = aiResult.model;
+      } catch (aiErr) {
+        console.warn("[AutoChatSummary] AI call failed/timed out, using dialogue excerpt:", aiErr);
+        const excerptPoints = unsummarizedMsgs
+          .slice(0, 5)
+          .map((m) => {
+            const speaker = m.senderType === "author" ? visitor.authorName : effectivePseudonym;
+            const txt = m.content.trim();
+            return `${speaker}: ${txt.length > 140 ? `${txt.slice(0, 137)}...` : txt}`;
+          })
+          .filter(Boolean);
+        parsed = {
+          title: `Website Chat #${conversationNumber} with ${visitor.authorName}`,
+          outcome: effectiveDisposition || "Chat Logged",
+          points: excerptPoints.length > 0 ? excerptPoints : ["Live website chat recorded."],
+        };
+      }
+    } else {
+      const excerptPoints = unsummarizedMsgs
+        .slice(0, 5)
+        .map((m) => {
+          const speaker = m.senderType === "author" ? visitor.authorName : effectivePseudonym;
+          const txt = m.content.trim();
+          return `${speaker}: ${txt.length > 140 ? `${txt.slice(0, 137)}...` : txt}`;
+        })
+        .filter(Boolean);
+      parsed = {
+        title: `Website Chat #${conversationNumber} with ${visitor.authorName}`,
+        outcome: effectiveDisposition || "Chat Logged",
+        points: excerptPoints.length > 0 ? excerptPoints : ["Live website chat recorded."],
+      };
+    }
 
     const lastMsg = unsummarizedMsgs[unsummarizedMsgs.length - 1];
 
@@ -612,7 +684,7 @@ export async function summarizeAndSaveVisitorChat(params: {
         messageCount: unsummarizedMsgs.length,
         lastMessageId: lastMsg.id,
         lastMessageAt: lastMsg.createdAt,
-        aiModel: aiResult.model,
+        aiModel: aiModelUsed,
         endedAt: new Date(),
       },
     });
@@ -639,8 +711,8 @@ export async function summarizeAndSaveVisitorChat(params: {
 }
 
 /**
- * Generates an AI bullet-point summary once for a manually pasted Phone Call
- * transcript or pasted Text/SMS thread when recording a Lead Interaction.
+ * Generates an AI bullet-point summary once for any pasted Phone Call transcript,
+ * SMS/Text exchange, or detailed Meeting/Email/Interaction note when recording a Lead Interaction.
  */
 export async function summarizeManualTranscript(params: {
   channel: string;
@@ -659,9 +731,12 @@ export async function summarizeManualTranscript(params: {
 }> {
   const cleanTranscript = params.rawTranscript.trim();
   const isSms = /sms|text/i.test(params.channel);
+  const isCall = /call|phone|voice/i.test(params.channel);
   const fallbackTitle = isSms
     ? `${params.channel} Conversation with ${params.authorName}`
-    : `Call with ${params.authorName}`;
+    : isCall
+    ? `Call with ${params.authorName}`
+    : `${params.channel || "Interaction"} with ${params.authorName}`;
 
   if (!cleanTranscript) {
     return {
@@ -677,38 +752,51 @@ export async function summarizeManualTranscript(params: {
     trimmed = `...(earlier lines trimmed)\n${trimmed.slice(-13_500)}`;
   }
 
+  const cacheKey = crypto
+    .createHash("sha256")
+    .update(
+      `${params.channel}|${params.direction || ""}|${params.outcome || ""}|${trimmed.slice(0, 1500)}`
+    )
+    .digest("hex");
+  const now = Date.now();
+  const cached = MANUAL_SUMMARY_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.result;
+  }
+
   try {
     const systemPrompt = isSms
       ? SMS_THREAD_SUMMARY_SYSTEM_PROMPT
-      : CALL_TRANSCRIPT_SUMMARY_SYSTEM_PROMPT;
+      : isCall
+      ? CALL_TRANSCRIPT_SUMMARY_SYSTEM_PROMPT
+      : GENERAL_INTERACTION_SUMMARY_SYSTEM_PROMPT;
+
+    const promptInput = {
+      brandName: params.brandName,
+      authorName: params.authorName,
+      repName: params.repName,
+      direction: params.direction,
+      selectedOutcome: params.outcome,
+      repNotes: params.notes,
+      pastedTranscript: trimmed,
+    };
 
     const prompt = isSms
-      ? buildSmsSummaryPrompt({
-          brandName: params.brandName,
-          authorName: params.authorName,
-          repName: params.repName,
-          direction: params.direction,
-          selectedOutcome: params.outcome,
-          repNotes: params.notes,
-          pastedTranscript: trimmed,
-        })
-      : buildCallSummaryPrompt({
-          brandName: params.brandName,
-          authorName: params.authorName,
-          repName: params.repName,
-          direction: params.direction,
-          selectedOutcome: params.outcome,
-          repNotes: params.notes,
-          pastedTranscript: trimmed,
-        });
+      ? buildSmsSummaryPrompt(promptInput)
+      : isCall
+      ? buildCallSummaryPrompt(promptInput)
+      : buildGeneralInteractionSummaryPrompt({ ...promptInput, channel: params.channel });
 
-    const aiResult = await generateAiText({
-      systemPrompt,
-      prompt,
-      temperature: 0.2,
-      maxTokens: 512,
-      jsonMode: true,
-    });
+    const aiResult = await withAiTimeout(
+      generateAiText({
+        systemPrompt,
+        prompt,
+        temperature: 0.2,
+        maxTokens: 512,
+        jsonMode: true,
+      }),
+      6500
+    );
 
     const parsed = parseAiSummaryJson(
       aiResult.text,
@@ -716,12 +804,20 @@ export async function summarizeManualTranscript(params: {
       params.outcome || null
     );
 
-    return {
+    const result = {
       title: parsed.title,
       outcome: params.outcome || parsed.outcome,
       points: parsed.points,
       aiModel: aiResult.model,
     };
+
+    if (MANUAL_SUMMARY_CACHE.size >= 100) {
+      const oldestKey = MANUAL_SUMMARY_CACHE.keys().next().value;
+      if (oldestKey) MANUAL_SUMMARY_CACHE.delete(oldestKey);
+    }
+    MANUAL_SUMMARY_CACHE.set(cacheKey, { result, expiresAt: now + 10 * 60 * 1000 });
+
+    return result;
   } catch (err) {
     console.warn("[ManualTranscriptSummary] AI failed, saving fallback points:", err);
     const fallbackLines = cleanTranscript
@@ -736,7 +832,7 @@ export async function summarizeManualTranscript(params: {
       points:
         fallbackLines.length > 0
           ? fallbackLines
-          : ["Transcript saved (AI summary unavailable)."],
+          : ["Notes saved (AI summary unavailable)."],
       aiModel: null,
     };
   }

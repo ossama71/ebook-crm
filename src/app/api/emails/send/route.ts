@@ -6,8 +6,12 @@ import { canAccessBrand, canAccessEmailThread, canAccessLead } from "@/lib/acces
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveSessionActorLabel } from "@/lib/repIdentity";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
+import { summarizeEmailForInteraction } from "@/lib/emailSummarizer";
 import { apiErrorResponse } from "@/lib/apiError";
-import { readUploadedObject } from "@/lib/objectStorage";
+import { readUploadedObject, saveUploadedObject } from "@/lib/objectStorage";
+import { sanitizeEmailHtml, stripHtmlToText } from "@/lib/emailHtml";
+import crypto from "crypto";
+import path from "path";
 
 export async function POST(request: NextRequest) {
   try {
@@ -44,9 +48,17 @@ export async function POST(request: NextRequest) {
       authorPhone,
     } = body;
 
-    if (!to || !html) {
+    const cleanTo = String(to || "").trim();
+    const safeHtml = sanitizeEmailHtml(String(html || ""));
+    if (!isDraft && (!cleanTo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo))) {
       return NextResponse.json(
-        { success: false, error: "Recipient ('to') and 'html' body are required" },
+        { success: false, error: "A valid recipient email address ('to') is required." },
+        { status: 400 }
+      );
+    }
+    if (!safeHtml && (!Array.isArray(attachments) || attachments.length === 0)) {
+      return NextResponse.json(
+        { success: false, error: "Email body or attachment is required." },
         { status: 400 }
       );
     }
@@ -119,25 +131,35 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
-    } else if (!isDraft && to) {
-      const cleanTo = String(to).trim().toLowerCase();
-      const optOutCandidates = await prisma.lead.findMany({
-        where: {
-          emailAddress: { contains: cleanTo },
-          ...(resolvedBrandId ? { brandId: resolvedBrandId } : {}),
-          emailOptOut: true,
-        },
-        select: { id: true, emailAddress: true },
-        take: 10,
-      });
-      const optOutLead = optOutCandidates.find(
-        (l) => l.emailAddress.trim().toLowerCase() === cleanTo
+    } else if (!isDraft) {
+      const checkEmails = Array.from(
+        new Set(
+          [cleanTo, ...(typeof cc === "string" ? cc.split(",") : []), ...(typeof bcc === "string" ? bcc.split(",") : [])]
+            .map((e) => e.trim().toLowerCase())
+            .filter((e) => e.includes("@"))
+        )
       );
-      if (optOutLead) {
-        return NextResponse.json(
-          { success: false, error: "This recipient has unsubscribed from emails for this brand." },
-          { status: 400 }
+      if (checkEmails.length > 0) {
+        const optOutCandidates = await prisma.lead.findMany({
+          where: {
+            ...(resolvedBrandId ? { brandId: resolvedBrandId } : {}),
+            emailOptOut: true,
+          },
+          select: { id: true, emailAddress: true },
+          take: 500,
+        });
+        const optOutMatch = optOutCandidates.find((l) =>
+          checkEmails.includes(l.emailAddress.trim().toLowerCase())
         );
+        if (optOutMatch) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Recipient (${optOutMatch.emailAddress}) has unsubscribed from emails for this brand.`,
+            },
+            { status: 400 }
+          );
+        }
       }
     }
 
@@ -201,7 +223,7 @@ export async function POST(request: NextRequest) {
         parsedScheduledDate.getTime() > Date.now() + 10_000
     );
 
-    const stripSnippet = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+    const stripSnippet = stripHtmlToText(safeHtml).slice(0, 140);
     const targetFolder = isDraft ? "drafts" : isScheduledSend ? "scheduled" : "sent";
     const clientMessageKey = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -218,15 +240,42 @@ export async function POST(request: NextRequest) {
     };
 
     // Convert uploaded or local Work Sample attachment descriptors into Nodemailer-safe attachments
+    // and persist uploaded base64 attachments into tenant objectStorage so they stay downloadable
     const rawAttachments: any[] = Array.isArray(attachments) ? attachments : [];
     const smtpAttachments: Array<{ filename: string; content?: string | Buffer; contentType?: string }> = [];
+    const dbAttachmentsMeta: Array<{
+      name: string;
+      size: string;
+      type?: string;
+      fileUrl?: string;
+      dataUrl?: string;
+      isOfficial: boolean;
+    }> = [];
+
     for (const a of rawAttachments) {
       if (!a) continue;
       const filename = a.name || a.filename || "attachment";
+      let resolvedFileUrl: string | undefined = a.fileUrl || undefined;
+
       if (typeof a.dataUrl === "string" && a.dataUrl.includes("base64,")) {
         const [meta, b64] = a.dataUrl.split("base64,");
-        const mime = meta.match(/data:([^;]+)/)?.[1] || a.type || undefined;
-        smtpAttachments.push({ filename, content: Buffer.from(b64, "base64"), contentType: mime });
+        const mime = meta.match(/data:([^;]+)/)?.[1] || a.type || "application/octet-stream";
+        const buf = Buffer.from(b64, "base64");
+        smtpAttachments.push({ filename, content: buf, contentType: mime });
+
+        if (!resolvedFileUrl && buf.length <= 10 * 1024 * 1024) {
+          try {
+            const safeBase = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+            const ext = path.extname(safeBase) || "";
+            const stored = await saveUploadedObject({
+              tenantId: sessionUser.tenantId,
+              fileName: `att_${Date.now()}_${crypto.randomBytes(4).toString("hex")}${ext}`,
+              buffer: buf,
+              contentType: mime,
+            });
+            resolvedFileUrl = stored.url;
+          } catch {}
+        }
       } else if (typeof a.fileUrl === "string" && a.fileUrl.includes("/uploads/")) {
         try {
           const cleanPath = a.fileUrl.split("?")[0];
@@ -244,25 +293,25 @@ export async function POST(request: NextRequest) {
       } else if (a.content) {
         smtpAttachments.push({ filename, content: a.content, contentType: a.type || undefined });
       }
-    }
 
-    const dbAttachmentsMeta = rawAttachments.map((a) => ({
-      name: a.name || a.filename || "attachment",
-      size: a.size || "File",
-      type: a.type,
-      fileUrl: a.fileUrl || undefined,
-      ...((isScheduledSend || isDraft) && a.dataUrl ? { dataUrl: a.dataUrl } : {}),
-      isOfficial: Boolean(a.isOfficial),
-    }));
+      dbAttachmentsMeta.push({
+        name: filename,
+        size: a.size || "File",
+        type: a.type,
+        fileUrl: resolvedFileUrl,
+        ...(!resolvedFileUrl && (isScheduledSend || isDraft) && a.dataUrl ? { dataUrl: a.dataUrl } : {}),
+        isOfficial: Boolean(a.isOfficial),
+      });
+    }
 
     if (!isDraft && !isScheduledSend) {
       const dispatch = await sendEmail({
-        to: to.trim(),
+        to: cleanTo,
         cc: typeof cc === "string" && cc.trim() ? cc.trim() : undefined,
         bcc: typeof bcc === "string" && bcc.trim() ? bcc.trim() : undefined,
         recipientName,
         subject: subject || "Follow-up",
-        html,
+        html: safeHtml,
         fromName: resolvedFromName,
         fromEmail: resolvedFromEmail,
         replyTo: resolvedReplyTo,
@@ -300,7 +349,9 @@ export async function POST(request: NextRequest) {
       wasDraftThread = currThread?.folder === "drafts";
       // Keep active inbox conversations in inbox when replying (only move drafts/scheduled to targetFolder)
       const nextThreadFolder =
-        !isDraft && !isScheduledSend && currThread?.folder === "inbox" ? "inbox" : targetFolder;
+        currThread?.folder === "inbox" || (isDraft && currThread?.folder === "sent")
+          ? currThread.folder
+          : targetFolder;
       await prisma.emailThread.update({
         where: { id: activeThreadId },
         data: {
@@ -310,8 +361,8 @@ export async function POST(request: NextRequest) {
           unread: false,
           ...(wasDraftThread
             ? {
-                authorName: recipientName || to.split("@")[0].replace(/\./g, " "),
-                authorEmail: to.trim(),
+                authorName: recipientName || (cleanTo ? cleanTo.split("@")[0].replace(/\./g, " ") : "Draft"),
+                authorEmail: cleanTo.toLowerCase(),
                 subject: subject || "Publishing Proposal",
                 brandName: finalBrandName,
                 brandId: resolvedBrandId || null,
@@ -329,8 +380,8 @@ export async function POST(request: NextRequest) {
     } else {
       const newThread = await prisma.emailThread.create({
         data: {
-          authorName: recipientName || to.split("@")[0].replace(/\./g, " "),
-          authorEmail: to.trim(),
+          authorName: recipientName || (cleanTo ? cleanTo.split("@")[0].replace(/\./g, " ") : "Draft"),
+          authorEmail: cleanTo.toLowerCase(),
           authorPhone: authorPhone || null,
           brandName: finalBrandName,
           brandId: resolvedBrandId || null,
@@ -351,6 +402,7 @@ export async function POST(request: NextRequest) {
 
     const scheduledMetaPayload = isScheduledSend
       ? JSON.stringify({
+          tenantId: sessionUser.tenantId || "omni-tenant-01",
           cc: typeof cc === "string" && cc.trim() ? cc.trim() : undefined,
           bcc: typeof bcc === "string" && bcc.trim() ? bcc.trim() : undefined,
           brandId: resolvedBrandId || undefined,
@@ -374,10 +426,10 @@ export async function POST(request: NextRequest) {
         senderType: "closer",
         senderName: resolvedFromName,
         senderEmail: resolvedFromEmail,
-        recipientName: recipientName || to.split("@")[0],
-        recipientEmail: to.trim(),
+        recipientName: recipientName || (cleanTo ? cleanTo.split("@")[0] : "Draft"),
+        recipientEmail: cleanTo,
         subject: subject || "Publishing Proposal",
-        bodyHtml: html,
+        bodyHtml: safeHtml,
         status: isDraft ? "draft" : isScheduledSend ? "queued" : "delivered",
         scheduledFor: isScheduledSend ? parsedScheduledDate : null,
         scheduledMetaJson: scheduledMetaPayload,
@@ -420,19 +472,34 @@ export async function POST(request: NextRequest) {
             brandName: finalBrandName,
             explicitPersona: resolvedFromName,
           });
+          const emailDigest = await summarizeEmailForInteraction({
+            direction: "outbound",
+            subject: subject || "Follow-up",
+            bodyHtml: safeHtml,
+            bodyText: stripSnippet,
+            senderName: attr.pseudonym || resolvedFromName,
+            senderEmail: resolvedFromEmail,
+            recipientName: recipientName || cleanTo,
+            recipientEmail: to,
+            brandName: attr.brandName || finalBrandName,
+          });
           await recordLeadInteraction({
             leadId: resolvedLeadId,
             type: "email_sent",
             direction: "outbound",
             channel: "Email",
             summary: `Email Sent: ${subject || "Follow-up"}`,
-            details: stripSnippet || null,
-            outcome: `Delivered (${resolvedFromEmail})`,
+            details: emailDigest.detailsText || stripSnippet || null,
+            outcome: emailDigest.outcome
+              ? `${emailDigest.outcome} (${resolvedFromEmail})`
+              : `Delivered (${resolvedFromEmail})`,
             brandId: attr.brandId,
             brandName: attr.brandName || finalBrandName,
             repRealName: attr.repRealName,
             pseudonym: attr.pseudonym || resolvedFromName,
             actorName: attr.actorName,
+            rawTranscript: emailDigest.rawText || null,
+            aiSummaryPointsJson: emailDigest.summaryPointsJson,
             occurredAt: new Date(),
           });
         }

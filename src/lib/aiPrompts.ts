@@ -593,4 +593,104 @@ Remember:
 `.trim();
 }
 
+// ---------------------------------------------------------------------------
+// 7. AUTOMATIC EMAIL INTERACTION SUMMARIZER PROMPTS
+// ---------------------------------------------------------------------------
+export const EMAIL_INTERACTION_SUMMARY_SYSTEM_PROMPT = `
+You are a senior sales operations analyst summarizing individual sales emails (sent or received) for a book publishing & literary agency CRM.
+
+Your job is to convert the email content into crisp, factual bullet points so any closer or manager viewing the Lead's Interactions or Timeline immediately knows what was inside the email.
+
+STRICT RULES:
+1. Return ONLY valid JSON (no markdown fences, no commentary outside JSON):
+   {
+     "headline": "Short 4-9 word factual summary of what this email covered",
+     "outcome": "2-4 word concise status (e.g., Proposal Shared, Client Replied, Revision Requested, Question Asked, Pricing Discussed)",
+     "points": [
+       "Concise factual bullet point 1",
+       "Concise factual bullet point 2"
+     ]
+   }
+2. Provide 2 to 5 concise, high-signal bullet points in "points" summarizing what was actually communicated in the email (intent, key questions, manuscript details, prices/offers, commitments, deadlines, or next steps).
+3. Strip out generic email greetings, signatures, disclaimers, and quoted reply chains — focus ONLY on the new message content.
+4. Never invent prices, promises, titles, or details not explicitly stated in the email.
+5. Start each bullet with plain factual text (no leading "-" or "•").
+`.trim();
+
+export function buildEmailInteractionSummaryPrompt(params: {
+  direction: "inbound" | "outbound";
+  subject: string;
+  senderLabel: string;
+  recipientLabel: string;
+  brandName?: string | null;
+  cleanBodyText: string;
+}): string {
+  return `
+Summarize the following ${params.direction === "inbound" ? "INBOUND (received from client/author)" : "OUTBOUND (sent to client/author)"} CRM email into JSON ("headline", "outcome", "points").
+
+EMAIL METADATA:
+- Direction: ${params.direction === "inbound" ? "Inbound Email Received" : "Outbound Email Sent"}
+- Brand: ${params.brandName || "Publishing Agency"}
+- From: ${params.senderLabel}
+- To: ${params.recipientLabel}
+- Subject: ${params.subject || "(No Subject)"}
+
+EMAIL CONTENT:
+${params.cleanBodyText}
+
+Remember:
+- Return ONLY valid JSON with keys "headline", "outcome", and "points" (2 to 5 factual bullet points).
+`.trim();
+}
+
+// ---------------------------------------------------------------------------
+// 8. GENERAL INTERACTION / MEETING / NOTES SUMMARIZER PROMPTS
+// ---------------------------------------------------------------------------
+export const GENERAL_INTERACTION_SUMMARY_SYSTEM_PROMPT = `
+You are a senior publishing sales operations analyst summarizing a CRM interaction note, meeting, proposal discussion, or pasted message log inside a literary agency CRM.
+
+Convert the supplied text into crisp, factual bullet points so any team member opening the Lead's Interactions or Timeline immediately understands what happened.
+
+STRICT RULES:
+1. Return ONLY valid JSON (no markdown fences, no commentary outside JSON):
+   {
+     "title": "Short 4-8 word factual headline of what happened",
+     "outcome": "2-4 word status badge (e.g., Proposal Discussed, Meeting Completed, Pricing Shared, Follow-up Needed)",
+     "points": [
+       "Concise factual bullet point 1",
+       "Concise factual bullet point 2"
+     ]
+   }
+2. Provide 2 to 5 concise, factual bullet points in "points" capturing key topics, offers/pricing, client concerns, commitments, or agreed next steps.
+3. Never invent details not present in the input.
+4. Start each bullet cleanly without leading "-" or "•" characters.
+`.trim();
+
+export function buildGeneralInteractionSummaryPrompt(
+  input: CallOrSmsSummaryPromptInput & { channel: string }
+): string {
+  const metaLines: string[] = [
+    `Channel: ${input.channel} (${input.direction || "outbound"})`,
+    `Agency Brand: ${input.brandName || "Publishing Agency"}`,
+    `Lead / Author: ${input.authorName || "Lead"}`,
+    `Sales Rep: ${input.repName || "Sales Representative"}`,
+  ];
+
+  if (input.selectedOutcome) metaLines.push(`Logged Outcome: ${input.selectedOutcome}`);
+  if (input.repNotes?.trim()) metaLines.push(`Additional Notes: ${input.repNotes.trim()}`);
+
+  return `
+Summarize the following CRM interaction content into JSON ("title", "outcome", "points").
+
+INTERACTION METADATA:
+${metaLines.join("\n")}
+
+CONTENT / TRANSCRIPT / NOTES:
+${input.pastedTranscript}
+
+Remember:
+- Return ONLY valid JSON with keys "title", "outcome", and "points" (2 to 5 factual bullet points).
+`.trim();
+}
+
 

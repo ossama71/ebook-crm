@@ -14,9 +14,14 @@ export async function GET(request: NextRequest) {
   const lid = request.nextUrl.searchParams.get("lid");
   const logId = request.nextUrl.searchParams.get("log");
   const mid = request.nextUrl.searchParams.get("mid");
+  const tenantParam = request.nextUrl.searchParams.get("tenant") || "";
   const sig = request.nextUrl.searchParams.get("sig");
 
-  if (logId && cid && lid && verifyTrackingSignature(["open", cid, lid, logId], sig)) {
+  const sigValid =
+    verifyTrackingSignature(["open", cid, lid, logId, mid, tenantParam], sig) ||
+    (!tenantParam && verifyTrackingSignature(["open", cid, lid, logId], sig));
+
+  if (logId && cid && lid && sigValid) {
     try {
       await withResolvedTenant(request, async () => {
         const log = await prisma.campaignExecutionLog.findUnique({ where: { id: logId } });
@@ -44,10 +49,23 @@ export async function GET(request: NextRequest) {
                 where: {
                   id: mid,
                   senderType: "closer",
-                  status: { in: ["delivered", "opened", "clicked"] },
+                  status: { in: ["delivered", "opened"] },
                 },
                 data: {
                   status: "opened",
+                  openCount: { increment: 1 },
+                  lastOpenedAt: new Date(),
+                },
+              })
+              .catch(() => {});
+            await prisma.emailMessage
+              .updateMany({
+                where: {
+                  id: mid,
+                  senderType: "closer",
+                  status: "clicked",
+                },
+                data: {
                   openCount: { increment: 1 },
                   lastOpenedAt: new Date(),
                 },

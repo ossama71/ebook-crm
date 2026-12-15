@@ -6,14 +6,27 @@ import { getSessionUser } from "@/lib/auth";
 import { canAccessEmailThread } from "@/lib/accessControl";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { resolveStructuredAttribution, recordLeadInteraction } from "@/lib/interactionLogger";
+import { summarizeEmailForInteraction } from "@/lib/emailSummarizer";
 import { apiErrorResponse } from "@/lib/apiError";
 import { readUploadedObject } from "@/lib/objectStorage";
 import { listActiveTenantIds, withResolvedTenant } from "@/lib/tenantRequest";
 
-const INTERNAL_CRON_SECRET = process.env.INTERNAL_CRON_SECRET || process.env.JWT_SECRET || "";
+const INTERNAL_CRON_SECRET =
+  process.env.INTERNAL_CRON_SECRET ||
+  process.env.JWT_SECRET ||
+  (process.env.NODE_ENV !== "production" ? "omnipublish-internal-cron" : "");
 
-async function dispatchDueMessages(targetThreadId?: string, allowRetryFailed = false) {
+async function dispatchDueMessages(targetThreadId?: string, allowRetryFailed = false, appBaseUrl?: string) {
   const now = new Date();
+  const staleCutoff = new Date(Date.now() - 5 * 60 * 1000);
+  // Recover any stuck "sending" messages whose worker died mid-request
+  await prisma.emailMessage
+    .updateMany({
+      where: { status: "sending", createdAt: { lte: staleCutoff } },
+      data: { status: "queued" },
+    })
+    .catch(() => {});
+
   const statusFilter = allowRetryFailed && targetThreadId ? { in: ["queued", "failed"] } : "queued";
   const whereClause: any = targetThreadId
     ? { threadId: targetThreadId, status: statusFilter }
@@ -78,6 +91,38 @@ async function dispatchDueMessages(targetThreadId?: string, allowRetryFailed = f
       isOfficial: Boolean(a.isOfficial),
     }));
 
+    // Verify recipient has not opted out between scheduling and dispatch
+    const cleanRecipient = msg.recipientEmail.trim().toLowerCase();
+    const optedOutCheck = await prisma.lead
+      .findMany({
+        where: {
+          emailAddress: { contains: cleanRecipient },
+          emailOptOut: true,
+        },
+        select: { emailAddress: true, brandId: true },
+        take: 10,
+      })
+      .catch(() => []);
+    const isOptedOut = optedOutCheck.some(
+      (l) =>
+        l.emailAddress.trim().toLowerCase() === cleanRecipient &&
+        (!msg.thread.brandId || !l.brandId || l.brandId === msg.thread.brandId)
+    );
+    if (isOptedOut) {
+      failed++;
+      await prisma.emailMessage.update({
+        where: { id: msg.id },
+        data: {
+          status: "failed",
+          scheduledMetaJson: JSON.stringify({
+            ...meta,
+            lastError: "Recipient unsubscribed before scheduled send time.",
+          }),
+        },
+      });
+      continue;
+    }
+
     const dispatch = await sendEmail({
       to: msg.recipientEmail,
       cc: meta.cc,
@@ -93,6 +138,9 @@ async function dispatchDueMessages(targetThreadId?: string, allowRetryFailed = f
       senderUserId: meta.senderUserId,
       inReplyTo: meta.inReplyTo,
       trackingMessageId: msg.id,
+      appBaseUrl:
+        appBaseUrl ||
+        (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/+$/, ""),
       attachments: smtpAttachments.length > 0 ? smtpAttachments : undefined,
     });
 
@@ -107,10 +155,6 @@ async function dispatchDueMessages(targetThreadId?: string, allowRetryFailed = f
           scheduledMetaJson: null,
           attachmentsJson: compactAttachments.length > 0 ? JSON.stringify(compactAttachments) : null,
         },
-      });
-      await prisma.emailThread.update({
-        where: { id: msg.threadId },
-        data: { folder: "sent", lastMessageAt: new Date() },
       });
 
       const resolvedLeadId =
@@ -131,6 +175,16 @@ async function dispatchDueMessages(targetThreadId?: string, allowRetryFailed = f
         )?.id ||
         null;
 
+      const nextFolder = msg.thread.folder === "inbox" ? "inbox" : "sent";
+      await prisma.emailThread.update({
+        where: { id: msg.threadId },
+        data: {
+          folder: nextFolder,
+          lastMessageAt: new Date(),
+          ...(resolvedLeadId && !msg.thread.leadId ? { leadId: resolvedLeadId } : {}),
+        },
+      });
+
       if (resolvedLeadId) {
         const attr = await resolveStructuredAttribution({
           userId: meta.senderUserId,
@@ -138,19 +192,33 @@ async function dispatchDueMessages(targetThreadId?: string, allowRetryFailed = f
           brandName: meta.brandName || msg.thread.brandName,
           explicitPersona: meta.fromName || msg.senderName || msg.thread.closerPersona,
         });
+        const emailDigest = await summarizeEmailForInteraction({
+          direction: "outbound",
+          subject: msg.subject,
+          bodyHtml: msg.bodyHtml,
+          senderName: attr.pseudonym || msg.senderName || msg.thread.closerPersona,
+          senderEmail: meta.fromEmail || msg.senderEmail,
+          recipientName: msg.recipientName,
+          recipientEmail: msg.recipientEmail,
+          brandName: attr.brandName || msg.thread.brandName,
+        });
         await recordLeadInteraction({
           leadId: resolvedLeadId,
           type: "email_sent",
           direction: "outbound",
           channel: "Email",
           summary: `Scheduled Email Sent: ${msg.subject}`,
-          details: msg.thread.snippet || null,
-          outcome: `Delivered (${meta.fromEmail || msg.senderEmail})`,
+          details: emailDigest.detailsText || msg.thread.snippet || null,
+          outcome: emailDigest.outcome
+            ? `${emailDigest.outcome} (${meta.fromEmail || msg.senderEmail})`
+            : `Delivered (${meta.fromEmail || msg.senderEmail})`,
           brandId: attr.brandId,
           brandName: attr.brandName || msg.thread.brandName || null,
           repRealName: attr.repRealName,
           pseudonym: attr.pseudonym || msg.senderName || msg.thread.closerPersona || null,
           actorName: attr.actorName || meta.actorName || msg.senderName,
+          rawTranscript: emailDigest.rawText || null,
+          aiSummaryPointsJson: emailDigest.summaryPointsJson,
           occurredAt: new Date(),
         });
         try {
@@ -263,7 +331,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: true, cancelled: true });
       }
 
-      const summary = await dispatchDueMessages(threadId ? String(threadId) : undefined, Boolean(threadId));
+      const originUrl = (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "").replace(/\/+$/, "");
+      const summary = await dispatchDueMessages(threadId ? String(threadId) : undefined, Boolean(threadId), originUrl);
       return NextResponse.json({ success: true, ...summary });
     });
   } catch (error) {

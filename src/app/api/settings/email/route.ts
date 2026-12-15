@@ -213,7 +213,19 @@ export async function PUT(request: NextRequest) {
       }
 
       const cleanFromEmail = String(body.fromEmail || "").trim().toLowerCase();
+      if (!cleanFromEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanFromEmail)) {
+        return NextResponse.json(
+          { success: false, error: "A valid Brand From Email address is required." },
+          { status: 400 }
+        );
+      }
       const cleanReplyTo = String(body.replyToEmail || cleanFromEmail).trim().toLowerCase();
+      const resolvedBrandPasswordFixed =
+        !body.useCustomSmtp
+          ? null
+          : body.smtpPassword === "••••••••" || body.smtpPassword === undefined || body.smtpPassword === ""
+          ? existingBrandAcc?.smtpPassword || null
+          : body.smtpPassword;
       const updatedAccount = await prisma.brandEmailAccount.upsert({
         where: { brandId },
         update: {
@@ -225,7 +237,7 @@ export async function PUT(request: NextRequest) {
           smtpPort: body.smtpPort ? Number(body.smtpPort) : null,
           smtpEncryption: body.smtpEncryption || "starttls",
           smtpUsername: body.smtpUsername ? String(body.smtpUsername).trim() : null,
-          smtpPassword: resolvedBrandPassword,
+          smtpPassword: resolvedBrandPasswordFixed,
         },
         create: {
           brandId,
@@ -238,7 +250,8 @@ export async function PUT(request: NextRequest) {
           smtpPort: body.smtpPort ? Number(body.smtpPort) : null,
           smtpEncryption: body.smtpEncryption || "starttls",
           smtpUsername: body.smtpUsername ? String(body.smtpUsername).trim() : null,
-          smtpPassword: body.smtpPassword === "••••••••" ? null : body.smtpPassword || null,
+          smtpPassword:
+            body.smtpPassword === "••••••••" || body.smtpPassword === "" ? null : body.smtpPassword || null,
         },
       });
 
@@ -259,7 +272,7 @@ export async function PUT(request: NextRequest) {
       where: { id: "global-email-settings" },
     });
     const resolvedGlobalPassword =
-      body.smtpPassword === "••••••••" || body.smtpPassword === undefined
+      body.smtpPassword === "••••••••" || body.smtpPassword === undefined || body.smtpPassword === ""
         ? existingGlobal?.smtpPassword || null
         : body.smtpPassword || null;
     const nextWebhookSecret = body.rotateWebhookSecret
@@ -268,6 +281,11 @@ export async function PUT(request: NextRequest) {
         existingGlobal.inboundWebhookSecret !== "sec_inbound_omnicrm_2026"
       ? existingGlobal.inboundWebhookSecret
       : generateWebhookSecret();
+
+    const parsedMaxEmailsPerHour =
+      body.maxEmailsPerHour !== undefined && body.maxEmailsPerHour !== "" && !Number.isNaN(Number(body.maxEmailsPerHour))
+        ? Math.max(0, Math.floor(Number(body.maxEmailsPerHour)))
+        : existingGlobal?.maxEmailsPerHour ?? 50;
 
     const updated = await prisma.emailSettings.upsert({
       where: { id: "global-email-settings" },
@@ -284,7 +302,7 @@ export async function PUT(request: NextRequest) {
         enableOpenTracking: body.enableOpenTracking !== undefined ? Boolean(body.enableOpenTracking) : true,
         enableClickTracking: body.enableClickTracking !== undefined ? Boolean(body.enableClickTracking) : true,
         enableUnsubscribeFooter: body.enableUnsubscribeFooter !== undefined ? Boolean(body.enableUnsubscribeFooter) : true,
-        maxEmailsPerHour: body.maxEmailsPerHour ? Number(body.maxEmailsPerHour) : 50,
+        maxEmailsPerHour: parsedMaxEmailsPerHour,
         signatureHtml: body.signatureHtml ?? existingGlobal?.signatureHtml,
         inboundWebhookSecret: nextWebhookSecret,
       },

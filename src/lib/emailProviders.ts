@@ -65,8 +65,16 @@ export const EMAIL_PROVIDER_PRESETS: EmailProviderPreset[] = [
     hint: "For EU/IN Zoho accounts, update host to smtp.zoho.eu or smtp.zoho.in.",
   },
   {
+    id: "hostinger",
+    name: "Hostinger Email (Business Domain)",
+    host: "smtp.hostinger.com",
+    port: 465,
+    encryption: "ssl",
+    hint: "Hostinger Email uses smtp.hostinger.com (465 SSL) and imap.hostinger.com (993 SSL) with your full email and mailbox password.",
+  },
+  {
     id: "custom_smtp",
-    name: "Custom SMTP Server (cPanel / Private / Hostinger)",
+    name: "Custom SMTP Server (cPanel / Private / Titan)",
     host: "mail.yourbrand.com",
     port: 587,
     encryption: "starttls",

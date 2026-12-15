@@ -81,3 +81,30 @@ body {
   width: 0 !important;
   height: 0 !important;
 }
+
+/* Isolated safe container styles for rendered email bodies */
+.crm-email-html {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.crm-email-html img {
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+.crm-email-html table {
+  max-width: 100% !important;
+}
+
+.crm-email-html pre,
+.crm-email-html code {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.crm-email-html a {
+  color: #4f46e5;
+  text-decoration: underline;
+}

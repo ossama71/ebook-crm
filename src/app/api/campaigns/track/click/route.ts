@@ -8,16 +8,23 @@ export async function GET(request: NextRequest) {
   const lid = request.nextUrl.searchParams.get("lid");
   const logId = request.nextUrl.searchParams.get("log");
   const rawUrl = request.nextUrl.searchParams.get("url") || "/";
+  const tenantParam = request.nextUrl.searchParams.get("tenant") || "";
   const sig = request.nextUrl.searchParams.get("sig");
 
-  const sigValid = verifyTrackingSignature(["click", cid, lid, logId, rawUrl], sig);
+  const sigValid =
+    verifyTrackingSignature(["click", cid, lid, logId, rawUrl, tenantParam], sig) ||
+    (!tenantParam && verifyTrackingSignature(["click", cid, lid, logId, rawUrl], sig));
 
-  let redirectTarget = "/";
+  let redirectTarget: URL = new URL("/", request.url);
   if (sigValid) {
     const decoded = rawUrl.replace(/&amp;/g, "&");
     const isSafeRelative = decoded.startsWith("/") && !decoded.startsWith("//");
-    if (/^https?:\/\//i.test(decoded) || isSafeRelative) {
-      redirectTarget = decoded;
+    if (/^https?:\/\//i.test(decoded)) {
+      try {
+        redirectTarget = new URL(decoded);
+      } catch {}
+    } else if (isSafeRelative) {
+      redirectTarget = new URL(decoded, request.url);
     }
   }
 
@@ -41,7 +48,7 @@ export async function GET(request: NextRequest) {
               eventType: "link_clicked",
               channel: "Campaign Link",
               title: "Prospect Clicked Campaign CTA Link",
-              details: `Destination: ${redirectTarget}`,
+              details: `Destination: ${redirectTarget.toString()}`,
               outcome: "Link Clicked",
               actorName: "System Tracker",
               occurredAt: new Date(),

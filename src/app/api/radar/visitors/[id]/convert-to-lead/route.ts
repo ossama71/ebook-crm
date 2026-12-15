@@ -3,6 +3,10 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { canAccessVisitor } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
+import {
+  summarizeAndSaveVisitorChat,
+  syncChatSummariesToLeadInteractionsForLead,
+} from "@/lib/chatSummarizer";
 
 export async function POST(
   request: NextRequest,
@@ -253,20 +257,45 @@ export async function POST(
       },
     }).catch(() => {});
 
-    // Record initial website chat interaction on Lead
-    await prisma.leadInteraction.create({
-      data: {
-        leadId: newLead.id,
-        type: "website_chat",
-        direction: "inbound",
-        channel: "Website Chat",
-        summary: "Lead came on website chat",
-        details: `Started live chat on ${newLead.brandName}${visitor.currentUrl ? ` (${visitor.currentUrl})` : ""}`,
-        outcome: "Converted to Lead",
-        actorName: newLead.authorName,
-        occurredAt: visitor.createdAt || new Date(),
-      },
-    }).catch(() => {});
+    // Sync any prior chat summaries and summarize unsummarized website chat dialogue immediately into LeadInteraction
+    await syncChatSummariesToLeadInteractionsForLead(newLead).catch(() => {});
+    const summaryRes = await summarizeAndSaveVisitorChat({
+      visitorId: visitor.id,
+      reason: "converted",
+      disposition: "Converted to Lead",
+      repName: closerPersona,
+    }).catch(() => null);
+
+    // Fallback initial chat interaction only when no AI chat summary was created yet (e.g. 0-1 messages)
+    if (!summaryRes?.created) {
+      const existingChatInter = await prisma.leadInteraction
+        .findFirst({
+          where: { leadId: newLead.id, type: "website_chat" },
+          select: { id: true },
+        })
+        .catch(() => null);
+      if (!existingChatInter) {
+        await prisma.leadInteraction
+          .create({
+            data: {
+              leadId: newLead.id,
+              type: "website_chat",
+              direction: "inbound",
+              channel: "Website Chat",
+              summary: "Lead came on website chat",
+              details: `Started live chat on ${newLead.brandName}${visitor.currentUrl ? ` (${visitor.currentUrl})` : ""}`,
+              outcome: "Converted to Lead",
+              brandId: newLead.brandId,
+              brandName: newLead.brandName,
+              repRealName: routingDestination === "myself" ? sessionUser.realFullName : null,
+              pseudonym: routingDestination === "myself" ? closerPersona : null,
+              actorName: newLead.authorName,
+              occurredAt: visitor.createdAt || new Date(),
+            },
+          })
+          .catch(() => {});
+      }
+    }
 
     return NextResponse.json({
       success: true,

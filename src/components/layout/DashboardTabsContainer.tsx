@@ -168,8 +168,8 @@ export function DashboardTabsContainer({
             className={
               isActive
                 ? config.isFullBleed
-                  ? "flex-1 h-full overflow-hidden bg-slate-100 flex flex-col"
-                  : "flex-1 h-full overflow-y-auto p-2.5 sm:p-3 md:p-3.5 bg-slate-50"
+                  ? "flex-1 min-w-0 h-full overflow-hidden bg-slate-100 flex flex-col"
+                  : "flex-1 min-w-0 h-full overflow-y-auto p-2.5 sm:p-3 md:p-3.5 bg-slate-50"
                 : "hidden"
             }
             style={{ display: isActive ? undefined : "none" }}

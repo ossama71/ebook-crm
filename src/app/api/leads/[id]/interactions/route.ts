@@ -122,8 +122,13 @@ export async function POST(
     } = body;
 
     const cleanRawTranscript = typeof rawTranscript === "string" ? rawTranscript.trim() : "";
+    const rawDetailsStr = typeof details === "string" ? details.trim() : "";
+    const notesForAi = rawDetailsStr
+      .replace(/(?:\s*•\s*)?Duration:\s*\d+s\s*$/i, "")
+      .trim();
+    const contentToSummarize = cleanRawTranscript || (notesForAi.length >= 25 ? notesForAi : "");
 
-    if (!summary?.trim() && !outcome?.trim() && !cleanRawTranscript) {
+    if (!summary?.trim() && !outcome?.trim() && !cleanRawTranscript && !rawDetailsStr) {
       return NextResponse.json({ success: false, error: "Interaction outcome, summary, or transcript is required" }, { status: 400 });
     }
 
@@ -138,7 +143,7 @@ export async function POST(
       occurredAt && !isNaN(new Date(occurredAt).getTime()) ? new Date(occurredAt) : new Date();
 
     let aiSummaryResult: Awaited<ReturnType<typeof summarizeManualTranscript>> | null = null;
-    if (cleanRawTranscript) {
+    if (contentToSummarize) {
       aiSummaryResult = await summarizeManualTranscript({
         channel,
         brandName: attr.brandName || lead.brandName,
@@ -146,8 +151,8 @@ export async function POST(
         repName: attr.actorName,
         direction,
         outcome: outcome?.trim() || null,
-        notes: details?.trim() || null,
-        rawTranscript: cleanRawTranscript,
+        notes: cleanRawTranscript && notesForAi ? notesForAi : null,
+        rawTranscript: contentToSummarize,
       });
     }
 
@@ -158,7 +163,9 @@ export async function POST(
 
     const combinedDetails = [
       aiPointsBlock || null,
-      details?.trim() || null,
+      rawDetailsStr && (!aiPointsBlock || rawDetailsStr !== contentToSummarize)
+        ? rawDetailsStr
+        : null,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -187,7 +194,7 @@ export async function POST(
       repRealName: attr.repRealName,
       pseudonym: attr.pseudonym,
       actorName: attr.actorName,
-      rawTranscript: cleanRawTranscript || null,
+      rawTranscript: cleanRawTranscript || (notesForAi.length >= 25 ? notesForAi : null),
       aiSummaryPointsJson:
         aiSummaryResult && aiSummaryResult.points.length > 0
           ? JSON.stringify(aiSummaryResult.points)
@@ -195,7 +202,7 @@ export async function POST(
       occurredAt: parsedDate,
     });
 
-    // Sync any pasted Call/SMS summary into the ChatSummary timeline as well
+    // Sync any pasted Call/SMS/detailed summary into the ChatSummary timeline as well
     if (aiSummaryResult && aiSummaryResult.points.length > 0) {
       await syncInteractionToChatSummary({
         lead,
@@ -210,7 +217,7 @@ export async function POST(
           repRealName: attr.repRealName,
           pseudonym: attr.pseudonym,
           occurredAt: parsedDate,
-          rawTranscript: cleanRawTranscript,
+          rawTranscript: cleanRawTranscript || contentToSummarize,
         },
         title: aiSummaryResult.title,
         points: aiSummaryResult.points,

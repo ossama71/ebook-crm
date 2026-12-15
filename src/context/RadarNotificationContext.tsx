@@ -21,6 +21,7 @@ interface RadarNotificationContextType {
   myChatsNotificationCount: number;
   visitorsNotificationCount: number;
   unreadAppNotificationsCount: number;
+  unreadEmailsCount: number;
   todayFollowupsCount: number;
   notifiedVisitorIds: Set<string>;
 
@@ -66,6 +67,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
 
   const [visitors, setVisitors] = useState<LiveVisitor[]>([]);
   const [unreadAppNotificationsCount, setUnreadAppNotificationsCount] = useState<number>(0);
+  const [unreadEmailsCount, setUnreadEmailsCount] = useState<number>(0);
   const [todayFollowupsCount, setTodayFollowupsCount] = useState<number>(0);
   const [isLoadingVisitors, setIsLoadingVisitors] = useState<boolean>(true);
   const [visitorsError, setVisitorsError] = useState<string | null>(null);
@@ -644,6 +646,26 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
       refreshAppNotifications();
     });
 
+    const unsubEmailInbound = on<any>("email:inbound", (payload) => {
+      const targetUserId = payload?.recipientUserId;
+      const isForCurrentUser =
+        !targetUserId ||
+        targetUserId === currentUser?.id ||
+        currentUser?.role === "owner" ||
+        currentUser?.role === "sales_lead";
+
+      if (isForCurrentUser) {
+        setUnreadEmailsCount((prev) => prev + 1);
+        const soundName = resolveBrandSound(payload?.brandId, payload?.brandName, "message");
+        playNewMessageAlert(soundName as any);
+        showDesktopNotification(
+          `New Email from ${payload?.authorName || payload?.authorEmail || "Prospect"}`,
+          payload?.subject || payload?.snippet || "New message in Inbox"
+        );
+      }
+      refreshAppNotifications();
+    });
+
     return () => {
       unsubMsg();
       unsubArrived();
@@ -654,21 +676,34 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
       unsubEntertained();
       unsubReleased();
       unsubAppNotif();
+      unsubEmailInbound();
     };
   }, [on, fetchVisitors, currentUser]);
 
   const refreshAppNotifications = useCallback(async () => {
     if (!currentUser) return;
     try {
-      const res = await fetch("/api/notifications", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await safeParseResponseJson(res);
-      if (data?.success) {
-        if (typeof data.unreadCount === "number") {
-          setUnreadAppNotificationsCount(data.unreadCount);
+      const [notifRes, emailCountsRes] = await Promise.all([
+        fetch("/api/notifications", { cache: "no-store" }),
+        currentUser.role === "marketer"
+          ? Promise.resolve(null)
+          : fetch("/api/emails/threads?folder=inbox&countsOnly=1", { cache: "no-store" }),
+      ]);
+      if (notifRes.ok) {
+        const data = await safeParseResponseJson(notifRes);
+        if (data?.success) {
+          if (typeof data.unreadCount === "number") {
+            setUnreadAppNotificationsCount(data.unreadCount);
+          }
+          if (typeof data.todayFollowupsCount === "number") {
+            setTodayFollowupsCount(data.todayFollowupsCount);
+          }
         }
-        if (typeof data.todayFollowupsCount === "number") {
-          setTodayFollowupsCount(data.todayFollowupsCount);
+      }
+      if (emailCountsRes && emailCountsRes.ok) {
+        const emailData = await safeParseResponseJson(emailCountsRes);
+        if (emailData?.success && typeof emailData.folderCounts?.unreadInbox === "number") {
+          setUnreadEmailsCount(emailData.folderCounts.unreadInbox);
         }
       }
     } catch {}
@@ -850,6 +885,7 @@ export function RadarNotificationProvider({ children }: { children: React.ReactN
         myChatsNotificationCount,
         visitorsNotificationCount,
         unreadAppNotificationsCount,
+        unreadEmailsCount,
         todayFollowupsCount,
         notifiedVisitorIds,
         visitors,

@@ -45,13 +45,13 @@ import {
 
 interface ExpandableLeadCardDetailsProps {
   lead: NegotiationLead;
-  mode: "followups" | "lead_pool";
+  mode: "followups" | "lead_pool" | "emails";
   onEditLead?: (lead: NegotiationLead) => void;
   onScheduleFollowup?: (lead: NegotiationLead) => void;
   onCompleteFollowup?: (lead: NegotiationLead, stepId?: string) => void | Promise<unknown>;
   onRecordInteraction?: (lead: NegotiationLead) => void;
   onOpenTranscript: (lead: NegotiationLead) => void;
-  onOpenTimeline: (lead: NegotiationLead) => void;
+  onOpenTimeline?: (lead: NegotiationLead) => void;
   onMoveStage?: (leadId: string, stage: "Hot Assigned" | "Drafting / Cold Snooze" | "Closed-Won") => void | Promise<unknown>;
   onOpenSnooze?: (lead: NegotiationLead) => void;
   onMarkWon?: (lead: NegotiationLead) => void | Promise<unknown>;
@@ -743,7 +743,8 @@ export function ExpandableLeadCardDetails({
           )}
         </div>
 
-        {/* 4. Follow-ups (Remembering & Scheduling) */}
+        {/* 4. Follow-ups (Remembering & Scheduling — hidden inside Emails view) */}
+        {mode !== "emails" && (
         <div className="bg-white rounded-xl border border-slate-200/90 overflow-hidden shadow-2xs">
           <button
             type="button"
@@ -884,7 +885,7 @@ export function ExpandableLeadCardDetails({
                     </div>
                   ))}
 
-                  {totalFollowupsCount > 4 + scheduledFollowups.length && (
+                  {onOpenTimeline && totalFollowupsCount > 4 + scheduledFollowups.length && (
                     <button
                       type="button"
                       onClick={() => onOpenTimeline(lead)}
@@ -898,6 +899,7 @@ export function ExpandableLeadCardDetails({
             </div>
           )}
         </div>
+        )}
 
         {/* 5. Interactions (Recording) */}
         <div className="bg-white rounded-xl border border-slate-200/90 overflow-hidden shadow-2xs">
@@ -940,7 +942,9 @@ export function ExpandableLeadCardDetails({
 
               {interactions.length === 0 ? (
                 <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-[11px] text-slate-400">
-                  No interactions recorded yet. Open <strong>Timeline</strong> to view all automatic email &amp; chat history or click Record Interaction.
+                  {mode === "emails"
+                    ? "No interactions recorded yet. Sent and received emails are summarized and logged automatically."
+                    : "No interactions recorded yet. Open Timeline to view all automatic email & chat history or click Record Interaction."}
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -1074,7 +1078,7 @@ export function ExpandableLeadCardDetails({
                     );
                   })}
 
-                  {interactions.length > 6 && (
+                  {onOpenTimeline && interactions.length > 6 && (
                     <button
                       type="button"
                       onClick={() => onOpenTimeline(lead)}
@@ -1090,7 +1094,11 @@ export function ExpandableLeadCardDetails({
         </div>
 
         {/* 6 & 7: Dedicated Modal Triggers for Long Details, Timeline, Contract, Payment Link & Packages */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            onOpenTimeline ? "lg:grid-cols-5" : "lg:grid-cols-4"
+          } gap-2`}
+        >
           <button
             type="button"
             onClick={() => onOpenTranscript(lead)}
@@ -1113,22 +1121,24 @@ export function ExpandableLeadCardDetails({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onOpenTimeline(lead)}
-            className="bg-white hover:bg-slate-50 rounded-xl border border-slate-200/90 px-3.5 py-2.5 flex items-center justify-between gap-2 transition text-left cursor-pointer shadow-2xs"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Activity className="w-3.5 h-3.5 text-slate-900 shrink-0" />
-              <div className="min-w-0">
-                <span className="font-bold text-slate-900 block">Timeline</span>
+          {onOpenTimeline && (
+            <button
+              type="button"
+              onClick={() => onOpenTimeline(lead)}
+              className="bg-white hover:bg-slate-50 rounded-xl border border-slate-200/90 px-3.5 py-2.5 flex items-center justify-between gap-2 transition text-left cursor-pointer shadow-2xs"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Activity className="w-3.5 h-3.5 text-slate-900 shrink-0" />
+                <div className="min-w-0">
+                  <span className="font-bold text-slate-900 block">Timeline</span>
+                </div>
               </div>
-            </div>
-            <span className="text-[10px] font-semibold text-indigo-600 flex items-center gap-1 shrink-0">
-              <span>Open</span>
-              <ExternalLink className="w-3 h-3" />
-            </span>
-          </button>
+              <span className="text-[10px] font-semibold text-indigo-600 flex items-center gap-1 shrink-0">
+                <span>Open</span>
+                <ExternalLink className="w-3 h-3" />
+              </span>
+            </button>
+          )}
 
           <button
             type="button"

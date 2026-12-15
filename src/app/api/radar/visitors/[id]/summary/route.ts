@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { canAccessVisitor } from "@/lib/accessControl";
-import { resolveRelatedVisitorIds } from "@/lib/chatSummarizer";
+import { resolveRelatedVisitorIds, summarizeAndSaveVisitorChat } from "@/lib/chatSummarizer";
+import { wsHub } from "@/lib/realtime/wsHub";
 import { formatClientLocalTime } from "@/utils/timezoneWindow";
 import { formatRepWithRealName } from "@/utils/repDisplay";
 import { apiErrorResponse } from "@/lib/apiError";
@@ -32,6 +33,22 @@ export async function GET(
     }
     if (!(await canAccessVisitor(sessionUser, currentVisitor as any))) {
       return NextResponse.json({ success: false, error: "Forbidden: Brand access denied" }, { status: 403 });
+    }
+
+    // If the visitor went offline/closed without leave_page firing (or before the 20s timer elapsed),
+    // summarize any unsummarized ended dialogue on demand (idempotent & deduplicated by lastMessageAt).
+    const wsPresence = wsHub.getVisitorPresence(id);
+    const lastActiveMs = currentVisitor.lastActive ? new Date(currentVisitor.lastActive).getTime() : 0;
+    const isVisitorOffline =
+      !currentVisitor.isOnline ||
+      currentVisitor.status === "closed" ||
+      wsPresence?.isOnline === false ||
+      (lastActiveMs > 0 && Date.now() - lastActiveMs > 45_000);
+    if (isVisitorOffline) {
+      await summarizeAndSaveVisitorChat({
+        visitorId: id,
+        reason: currentVisitor.status === "closed" ? "resolved" : "visitor_left",
+      }).catch(() => null);
     }
 
     const linkedLead = resolvedLeadId

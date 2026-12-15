@@ -768,6 +768,38 @@ app.prepare().then(() => {
     req.end();
   }, 30000);
 
+  // Automatic 2-way IMAP Inbound Email Sync tick (every 15 seconds)
+  let isInboundSyncTickRunning = false;
+  const triggerInboundEmailSync = () => {
+    if (isInboundSyncTickRunning) return;
+    isInboundSyncTickRunning = true;
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/api/emails/inbound/sync",
+        method: "GET",
+        headers: {
+          "x-internal-cron-secret": INTERNAL_CRON_SECRET,
+        },
+      },
+      (resp) => {
+        resp.resume();
+        isInboundSyncTickRunning = false;
+      }
+    );
+    req.on("error", () => {
+      isInboundSyncTickRunning = false;
+    });
+    req.setTimeout(25000, () => {
+      req.destroy();
+      isInboundSyncTickRunning = false;
+    });
+    req.end();
+  };
+  const startupInboundSyncTimer = setTimeout(triggerInboundEmailSync, 8000);
+  const inboundEmailInterval = setInterval(triggerInboundEmailSync, 15000);
+
   // Daily + Startup Automatic Tenant Schema Migration Sweep
   let isMigrationSweepRunning = false;
   const triggerSchemaSweep = () => {
@@ -806,6 +838,8 @@ app.prepare().then(() => {
   server.on("close", () => {
     clearInterval(heartbeatInterval);
     clearInterval(scheduledEmailInterval);
+    clearTimeout(startupInboundSyncTimer);
+    clearInterval(inboundEmailInterval);
     clearTimeout(startupMigrationTimer);
     clearInterval(dailyMigrationInterval);
   });

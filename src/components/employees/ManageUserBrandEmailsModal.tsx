@@ -269,7 +269,8 @@ export function ManageUserBrandEmailsModal({
   };
 
   const handleTestRowSmtp = async (row: PersonaFormRow) => {
-    if (!row.smtpHost || !row.smtpUsername || !row.smtpPassword || /^•+$/.test(row.smtpPassword)) {
+    const hasMaskedPassword = !row.smtpPassword || /^•+$/.test(row.smtpPassword);
+    if (!row.smtpHost || !row.smtpUsername || (hasMaskedPassword && !row.selectedMailboxId)) {
       toast.error("Enter the mailbox SMTP password to test connection");
       return;
     }
@@ -279,6 +280,7 @@ export function ManageUserBrandEmailsModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          mailboxId: row.selectedMailboxId || undefined,
           host: row.smtpHost,
           port: row.smtpPort,
           encryption: row.smtpEncryption,
@@ -307,8 +309,8 @@ export function ManageUserBrandEmailsModal({
       <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center">
-              <Mail className="w-4 h-4 text-emerald-400" />
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center">
+              <Mail className="w-4 h-4" />
             </div>
             <div>
               <h3 className="text-sm font-extrabold text-slate-900">

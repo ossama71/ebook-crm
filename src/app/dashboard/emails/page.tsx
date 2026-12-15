@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { useRealtime } from "@/context/RealtimeContext";
+import { useRadarNotifications } from "@/context/RadarNotificationContext";
 import { useToast } from "@/context/ToastContext";
 import { NegotiationLead } from "@/types/radar";
 import {
@@ -17,13 +18,11 @@ import TipTapEmailEditor from "@/components/emails/TipTapEmailEditor";
 import { AiEmailAssistantPanel } from "@/components/emails/AiEmailAssistantPanel";
 import { ConfirmModal } from "@/components/common/ConfirmModal";
 import { ExpandableLeadCardDetails } from "@/components/radar/ExpandableLeadCardDetails";
-import { LogFollowupModal, ScheduleFollowupPayload } from "@/components/radar/LogFollowupModal";
-import { LogInteractionModal } from "@/components/radar/LogInteractionModal";
-import { NegotiationTimelineModal } from "@/components/radar/NegotiationTimelineModal";
 import { LeadTranscriptModal } from "@/components/radar/LeadTranscriptModal";
 import { AddLeadModal } from "@/components/radar/AddLeadModal";
 import { Portal } from "@/components/common/Portal";
 import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
+import { stripHtmlToText as stripHtml, stripTrackingPixels } from "@/lib/emailHtml";
 import { SendContractModal, buildLeadContextFromLead } from "@/components/contracts/SendContractModal";
 import { SendPaymentLinkModal, buildPaymentContextFromLead } from "@/components/payments/SendPaymentLinkModal";
 import { PackagesModal, type PackagePaymentHandoff } from "@/components/packages/PackagesModal";
@@ -33,6 +32,7 @@ import {
   Plus,
   Send,
   Paperclip,
+  Download,
   CheckCircle2,
   Inbox,
   SendHorizontal,
@@ -51,8 +51,6 @@ import {
   Square,
   ChevronRight,
   Users,
-  Activity,
-  CalendarClock,
   Clock,
   Edit3,
   Settings,
@@ -66,22 +64,6 @@ import {
   Package,
   Sparkles,
 } from "lucide-react";
-
-function stripHtml(html: string): string {
-  if (!html) return "";
-  return html
-    .replace(/<[^>]*>?/gm, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function stripTrackingPixels(html: string): string {
-  if (!html) return "";
-  return html
-    .replace(/<img[^>]+src=["'][^"']*\/api\/(?:emails\/track|campaigns\/track\/open)[^"']*["'][^>]*>/gi, "")
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "");
-}
 
 interface EmailAttachment {
   name: string;
@@ -168,9 +150,32 @@ function getStageBadgeStyle(stage?: string): string {
   return "bg-amber-50 text-amber-800 border-amber-200";
 }
 
+function getInitials(name?: string): string {
+  const cleaned = (name || "").trim();
+  if (!cleaned) return "U";
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ""}${parts[parts.length - 1][0] || ""}`.toUpperCase();
+}
+
+function formatEmailListTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const isToday =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (isToday) {
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 export default function EmailsPage() {
   const { currentUser, users, brands, getPersonaForBrand, refreshCurrentUser } = useAuth();
   const { on } = useRealtime();
+  const { refreshAppNotifications } = useRadarNotifications();
   const toast = useToast();
 
   const currentPersona =
@@ -256,9 +261,6 @@ export default function EmailsPage() {
   const [composeScheduledAt, setComposeScheduledAt] = useState("");
 
   // CRM Modals for Leads inside Emails tab
-  const [followupModalLead, setFollowupModalLead] = useState<NegotiationLead | null>(null);
-  const [interactionModalLead, setInteractionModalLead] = useState<NegotiationLead | null>(null);
-  const [timelineModalLead, setTimelineModalLead] = useState<NegotiationLead | null>(null);
   const [transcriptModalLead, setTranscriptModalLead] = useState<NegotiationLead | null>(null);
   const [editingLead, setEditingLead] = useState<NegotiationLead | null>(null);
   const [createLeadPrefill, setCreateLeadPrefill] = useState<{ name: string; email: string; brandName: string } | null>(null);
@@ -335,6 +337,9 @@ export default function EmailsPage() {
     [selectedFolder, selectedBrand, listFilter, searchQuery, sortOrder, activeThreadId, toast]
   );
 
+  const fetchThreadsRef = useRef(fetchThreads);
+  fetchThreadsRef.current = fetchThreads;
+
   useEffect(() => {
     refreshCurrentUser().catch(() => {});
     setLeads(getStoredNegotiationLeads());
@@ -363,11 +368,37 @@ export default function EmailsPage() {
 
     const unsubStorage = subscribeToLeadUpdates((nextLeads) => setLeads(nextLeads));
     const unsubWs = on("lead:updated", () => loadLeadsFromApi());
+    const unsubInboundEmail = on<any>("email:inbound", (payload) => {
+      fetchThreadsRef.current(true);
+      refreshAppNotifications();
+      if (payload?.authorName || payload?.authorEmail) {
+        toast.info(
+          `New email from ${payload.authorName || payload.authorEmail}${payload.subject ? `: "${payload.subject}"` : ""}`
+        );
+      }
+    });
+
+    // Trigger background IMAP inbox poll when opening the Emails workspace
+    fetch("/api/emails/inbound/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: false }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.imported > 0) {
+          fetchThreadsRef.current(true);
+          refreshAppNotifications();
+        }
+      })
+      .catch(() => {});
+
     return () => {
       unsubStorage();
       unsubWs();
+      unsubInboundEmail();
     };
-  }, [loadLeadsFromApi, on]);
+  }, [loadLeadsFromApi, on, refreshAppNotifications, toast]);
 
   useEffect(() => {
     fetchThreads();
@@ -494,6 +525,11 @@ export default function EmailsPage() {
     const cleanEmail = (activeThread.authorEmail || "").trim().toLowerCase();
     if (!cleanEmail) return null;
     return (
+      leads.find(
+        (l) =>
+          (l.emailAddress || "").trim().toLowerCase() === cleanEmail &&
+          (!activeThread.brandId || !l.brandId || l.brandId === activeThread.brandId)
+      ) ||
       leads.find((l) => (l.emailAddress || "").trim().toLowerCase() === cleanEmail) ||
       null
     );
@@ -639,49 +675,27 @@ export default function EmailsPage() {
     setComposeBody(replaceTokens(tpl.bodyHtml));
   };
 
-  // CRM Lead Actions inside Emails workspace
-  const handleScheduleFollowup = async (leadId: string, payload: ScheduleFollowupPayload) => {
-    try {
-      const res = await fetch(`/api/leads/${leadId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          markExistingScheduledDone: payload.markExistingDone,
-          newNextStep: {
-            channel: payload.channel,
-            purpose: payload.purpose,
-            priority: payload.priority,
-            campaignTag: payload.campaignTag,
-            scheduledAt: payload.scheduledAt,
-            plannedAction: payload.plannedAction,
-            notes: payload.notes,
-            closerPersona: currentPersona,
-          },
-        }),
-      });
-      if (res.ok) {
-        toast.success("Follow-up scheduled");
-        await loadLeadsFromApi();
-      } else {
-        toast.error(await extractApiErrorMessage(res, "Failed to schedule follow-up."));
-      }
-    } catch (err) {
-      toast.error(getFriendlyErrorMessage(err, "Failed to schedule follow-up."));
-    }
-  };
-
   // Thread actions
   const handleSelectThread = async (thread: EmailThread) => {
     setActiveThreadId(thread.id);
     setIsThreadLeadExpanded(false);
+    setIsReplyOpen(false);
+    setReplyText("<p></p>");
+    setReplyAttachments([]);
+    setReplyForwardTo("");
+    setReplyCc("");
     if (thread.unread) {
       setThreads((prev) => prev.map((t) => (t.id === thread.id ? { ...t, unread: false } : t)));
-      setFolderCounts((prev) => ({ ...prev, unreadInbox: Math.max(0, prev.unreadInbox - 1) }));
+      if (thread.folder === "inbox") {
+        setFolderCounts((prev) => ({ ...prev, unreadInbox: Math.max(0, prev.unreadInbox - 1) }));
+      }
       fetch(`/api/emails/threads/${thread.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ unread: false }),
-      }).catch(() => {});
+      })
+        .then(() => refreshAppNotifications())
+        .catch(() => {});
     }
   };
 
@@ -711,8 +725,10 @@ export default function EmailsPage() {
       if (!res.ok) {
         throw new Error(await extractApiErrorMessage(res, "Failed to update read status."));
       }
+      setSelectedThreadIds([]);
       toast.success(nextUnread ? "Marked unread" : "Marked read");
       await fetchThreads(true);
+      refreshAppNotifications();
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Failed to update read status."));
     } finally {
@@ -736,6 +752,7 @@ export default function EmailsPage() {
       setSelectedThreadIds([]);
       toast.success(`Moved ${ids.length} email(s) to ${folder}`);
       await fetchThreads();
+      refreshAppNotifications();
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, `Failed to move email to ${folder}.`));
     } finally {
@@ -764,6 +781,7 @@ export default function EmailsPage() {
       setSelectedThreadIds([]);
       toast.success(isPermanent ? "Permanently deleted" : "Moved to Trash");
       await fetchThreads();
+      refreshAppNotifications();
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Failed to delete email."));
     } finally {
@@ -776,13 +794,15 @@ export default function EmailsPage() {
       const res = await fetch("/api/emails/threads/batch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ threadIds: threads.map((t) => t.id), action: "permanent_delete" }),
+        body: JSON.stringify({ action: "empty_trash" }),
       });
       if (!res.ok) {
         throw new Error(await extractApiErrorMessage(res, "Failed to empty trash."));
       }
+      setSelectedThreadIds([]);
       toast.success("Trash emptied");
       await fetchThreads();
+      refreshAppNotifications();
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, "Failed to empty trash."));
     } finally {
@@ -878,11 +898,15 @@ export default function EmailsPage() {
     }
     setIsSendingReply(true);
     try {
-      const subjectPrefix = replyMode === "forward" ? "Fwd: " : "Re: ";
+      const rawSubject = activeThread.subject || "Follow-up";
       const formattedSubject =
-        activeThread.subject.startsWith("Re:") || activeThread.subject.startsWith("Fwd:")
-          ? activeThread.subject
-          : `${subjectPrefix}${activeThread.subject}`;
+        replyMode === "forward"
+          ? rawSubject.toLowerCase().startsWith("fwd:")
+            ? rawSubject
+            : `Fwd: ${rawSubject}`
+          : rawSubject.toLowerCase().startsWith("re:")
+          ? rawSubject
+          : `Re: ${rawSubject}`;
 
       const res = await fetch("/api/emails/send", {
         method: "POST",
@@ -939,14 +963,15 @@ export default function EmailsPage() {
       });
       const data = await safeParseResponseJson(res);
       if (res.ok && data?.success) {
-        toast.success(
-          action === "cancel"
-            ? "Schedule cancelled — moved to Drafts"
-            : data.dispatched > 0
-            ? "Scheduled email dispatched now!"
-            : "SMTP dispatch failed — check Settings"
-        );
+        if (action === "cancel") {
+          toast.success("Schedule cancelled — moved to Drafts");
+        } else if (data.dispatched > 0) {
+          toast.success("Scheduled email dispatched now!");
+        } else {
+          toast.error("SMTP dispatch failed — check Settings");
+        }
         await Promise.all([fetchThreads(), loadLeadsFromApi()]);
+        refreshAppNotifications();
       } else {
         toast.error(await extractApiErrorMessage(res, "Failed to process scheduled email.", data));
       }
@@ -967,7 +992,7 @@ export default function EmailsPage() {
       );
       return;
     }
-    if (!composeTo.trim() || !composeTo.includes("@")) {
+    if (!isDraft && (!composeTo.trim() || !composeTo.includes("@"))) {
       toast.error("Please enter a valid recipient email address.");
       return;
     }
@@ -1061,12 +1086,12 @@ export default function EmailsPage() {
   };
 
   return (
-    <div className="space-y-3.5 max-w-7xl mx-auto pb-10">
+    <div className="space-y-3.5 max-w-[1440px] mx-auto pb-6">
       {/* 1. CRM-Consistent Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200/80">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-slate-200/80">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
-            <Mail className="w-4 h-4 text-slate-200" />
+          <div className="w-8 h-8 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
+            <Mail className="w-4 h-4" />
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-sm sm:text-base font-black text-slate-900 tracking-tight">
@@ -1074,10 +1099,10 @@ export default function EmailsPage() {
             </h1>
             {folderCounts.unreadInbox > 0 && (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                {folderCounts.unreadInbox} Unread Inbox
+                {folderCounts.unreadInbox} Unread
               </span>
             )}
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
               {repVisibleLeads.length} CRM Leads
             </span>
           </div>
@@ -1108,7 +1133,7 @@ export default function EmailsPage() {
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              <Inbox className="w-3.5 h-3.5 text-emerald-600" />
+              <Inbox className="w-3.5 h-3.5 text-indigo-600" />
               <span>Mailbox Threads</span>
               {folderCounts.unreadInbox > 0 && (
                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-indigo-600 text-white">
@@ -1125,14 +1150,21 @@ export default function EmailsPage() {
               setComposeDraftThreadId(null);
               setComposeLeadId(null);
               setComposeTo("");
+              setComposeCc("");
+              setComposeBcc("");
+              setShowCc(false);
+              setShowBcc(false);
               setComposeRecipientName("");
               setComposeSubject("");
               setComposeBody("<p></p>");
               setComposeAttachments([]);
+              setComposeScheduleMode(false);
+              setComposeScheduledAt("");
+              setComposeWriteMode("template");
               setShowSaveTemplateBox(false);
               setIsComposeOpen(true);
             }}
-            className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Email</span>
@@ -1140,7 +1172,7 @@ export default function EmailsPage() {
 
           <Link
             href="/dashboard/settings"
-            className="p-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600"
+            className="p-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 transition"
             title="SMTP & Brand Email Settings"
           >
             <Settings className="w-3.5 h-3.5" />
@@ -1310,29 +1342,10 @@ export default function EmailsPage() {
                           type="button"
                           disabled={!lead.emailAddress || lead.emailOptOut}
                           onClick={() => openComposeForLead(lead)}
-                          className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer transition"
+                          className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold text-[11px] flex items-center gap-1.5 cursor-pointer transition"
                         >
-                          <Send className="w-3 h-3 text-indigo-300" />
+                          <Send className="w-3 h-3" />
                           <span>Email Lead</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setFollowupModalLead(lead)}
-                          className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
-                          title="Schedule Follow-up"
-                        >
-                          <CalendarClock className="w-3 h-3" />
-                          <span>Follow-up</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setTimelineModalLead(lead)}
-                          className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
-                          title="Timeline"
-                        >
-                          <Activity className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
@@ -1340,12 +1353,9 @@ export default function EmailsPage() {
                     {isExpanded && (
                       <ExpandableLeadCardDetails
                         lead={lead}
-                        mode="followups"
+                        mode="emails"
                         onEditLead={(l) => setEditingLead(l)}
-                        onScheduleFollowup={(l) => setFollowupModalLead(l)}
-                        onRecordInteraction={(l) => setInteractionModalLead(l)}
                         onOpenTranscript={(l) => setTranscriptModalLead(l)}
-                        onOpenTimeline={(l) => setTimelineModalLead(l)}
                       />
                     )}
                   </div>
@@ -1356,63 +1366,99 @@ export default function EmailsPage() {
         </div>
       ) : (
         /* ===================================================================== */
-        /* VIEW 2: CRM MAILBOX THREADS + INTEGRATED LEAD CARD PER THREAD         */
+        /* VIEW 2: UNIFIED 3-PANE EMAIL WORKSPACE + INTEGRATED CRM CONTEXT       */
         /* ===================================================================== */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
-          {/* Left Column (4 cols): Folders + Thread Cards */}
-          <div className="lg:col-span-5 space-y-2.5">
-            {/* Folder Pills */}
-            <div className="p-2 rounded-2xl bg-white border border-slate-200 shadow-2xs flex flex-wrap gap-1">
+        <div className="rounded-2xl border border-slate-200/90 bg-white shadow-2xs overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[640px] lg:h-[calc(100vh-142px)]">
+          {/* Pane 1: Dedicated Folders Navigation Rail (2 cols) */}
+          <aside className="lg:col-span-2 bg-slate-50/75 border-b lg:border-b-0 lg:border-r border-slate-200/80 p-2.5 flex lg:flex-col justify-between gap-2 overflow-x-auto lg:overflow-y-auto shrink-0">
+            <div className="flex lg:flex-col gap-1 min-w-max lg:min-w-0">
+              <p className="hidden lg:block px-2.5 pt-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Mailbox Folders
+              </p>
               {[
-                { id: "inbox", label: "Inbox", count: folderCounts.unreadInbox },
-                { id: "sent", label: "Sent", count: folderCounts.sent },
-                { id: "scheduled", label: "Scheduled", count: folderCounts.scheduled },
-                { id: "drafts", label: "Drafts", count: folderCounts.drafts },
-                { id: "archive", label: "Archive", count: folderCounts.archive },
-                { id: "junk", label: "Junk", count: folderCounts.junk },
-                { id: "trash", label: "Trash", count: folderCounts.trash },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setSelectedFolder(f.id as any)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition ${
-                    selectedFolder === f.id
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200/80"
-                  }`}
-                >
-                  <span>{f.label}</span>
-                  {f.count > 0 && (
-                    <span
-                      className={`text-[10px] font-mono px-1 rounded ${
-                        selectedFolder === f.id ? "bg-white/20 text-white" : "bg-white text-slate-700"
-                      }`}
-                    >
-                      {f.count}
+                { id: "inbox", label: "Inbox", count: folderCounts.unreadInbox, icon: Inbox },
+                { id: "sent", label: "Sent", count: folderCounts.sent, icon: SendHorizontal },
+                { id: "scheduled", label: "Scheduled", count: folderCounts.scheduled, icon: Clock },
+                { id: "drafts", label: "Drafts", count: folderCounts.drafts, icon: FileText },
+                { id: "archive", label: "Archive", count: folderCounts.archive, icon: Archive },
+                { id: "junk", label: "Junk", count: folderCounts.junk, icon: AlertCircle },
+                { id: "trash", label: "Trash", count: folderCounts.trash, icon: Trash2 },
+              ].map((f) => {
+                const Icon = f.icon;
+                const isActive = selectedFolder === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedThreadIds([]);
+                      setSelectedFolder(f.id as any);
+                    }}
+                    className={`px-2.5 py-2 rounded-xl text-xs flex items-center justify-between gap-2 cursor-pointer transition whitespace-nowrap ${
+                      isActive
+                        ? "bg-indigo-50 text-indigo-700 font-bold border border-indigo-200/80 shadow-2xs"
+                        : "text-slate-600 hover:bg-slate-100/90 hover:text-slate-900 font-medium border border-transparent"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-indigo-600" : "text-slate-400"}`} />
+                      <span className="truncate">{f.label}</span>
                     </span>
-                  )}
-                </button>
-              ))}
+                    {f.count > 0 && (
+                      <span
+                        className={`text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-full shrink-0 ${
+                          isActive
+                            ? "bg-indigo-600 text-white"
+                            : f.id === "inbox"
+                            ? "bg-indigo-100 text-indigo-700"
+                            : "bg-slate-200/80 text-slate-600"
+                        }`}
+                      >
+                        {f.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Thread Search + Brand Filter */}
-            <div className="p-2.5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2">
+            {selectedFolder === "trash" && threads.length > 0 && currentUser?.role === "owner" && (
+              <button
+                type="button"
+                onClick={() => setShowEmptyTrashModal(true)}
+                className="hidden lg:flex items-center justify-center gap-1.5 w-full px-2.5 py-2 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-[11px] font-bold cursor-pointer transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Empty Trash</span>
+              </button>
+            )}
+          </aside>
+
+          {/* Pane 2: Search Toolbar & Hairline-Separated Thread List (4 cols) */}
+          <section className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200/80 flex flex-col min-w-0 min-h-0 bg-white">
+            {/* Integrated Search & Filters */}
+            <div className="p-3 border-b border-slate-100 space-y-2.5 shrink-0">
               <div className="flex items-center gap-1.5">
-                <div className="relative flex-1">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                   <input
                     type="text"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search threads, author email, subject..."
-                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:outline-none"
+                    onChange={(e) => {
+                      setSelectedThreadIds([]);
+                      setSearchQuery(e.target.value);
+                    }}
+                    placeholder="Search sender, subject, email..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/80 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none transition"
                   />
                 </div>
                 <select
                   value={selectedBrand}
-                  onChange={(e) => setSelectedBrand(e.target.value)}
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-800 max-w-[125px]"
+                  onChange={(e) => {
+                    setSelectedThreadIds([]);
+                    setSelectedBrand(e.target.value);
+                  }}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-700 max-w-[118px] cursor-pointer focus:outline-none focus:border-indigo-400"
                 >
                   <option value="all">All Brands</option>
                   {availableComposeBrands.map((b) => (
@@ -1423,109 +1469,141 @@ export default function EmailsPage() {
                 </select>
                 <button
                   type="button"
-                  onClick={() => fetchThreads(true)}
-                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 cursor-pointer"
-                  title="Refresh Inbox"
+                  onClick={async () => {
+                    setIsRefreshing(true);
+                    try {
+                      const syncRes = await fetch("/api/emails/inbound/sync", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ force: true }),
+                      });
+                      const syncData = await safeParseResponseJson(syncRes);
+                      if (syncData?.imported > 0) {
+                        toast.success(`Synced ${syncData.imported} new incoming email${syncData.imported > 1 ? "s" : ""}`);
+                        refreshAppNotifications();
+                      }
+                    } catch {}
+                    await fetchThreads(true);
+                  }}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 hover:text-slate-800 cursor-pointer transition shrink-0"
+                  title="Sync IMAP &amp; Refresh Mailbox"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin text-indigo-600" : ""}`} />
                 </button>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] text-slate-600">
-                <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200/70 gap-0.5">
                   {(["all", "unread", "flagged"] as const).map((lf) => (
                     <button
                       key={lf}
                       type="button"
-                      onClick={() => setListFilter(lf)}
-                      className={`px-2 py-0.5 rounded font-semibold capitalize cursor-pointer ${
-                        listFilter === lf ? "bg-indigo-50 text-indigo-700" : "hover:bg-slate-100"
+                      onClick={() => {
+                        setSelectedThreadIds([]);
+                        setListFilter(lf);
+                      }}
+                      className={`px-2.5 py-0.5 rounded-md font-semibold capitalize cursor-pointer transition ${
+                        listFilter === lf
+                          ? "bg-white text-indigo-700 shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
                       }`}
                     >
                       {lf}
                     </button>
                   ))}
                 </div>
-                {selectedFolder === "trash" && threads.length > 0 && currentUser?.role === "owner" && (
+
+                <div className="flex items-center gap-2">
+                  {selectedFolder === "trash" && threads.length > 0 && currentUser?.role === "owner" && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEmptyTrashModal(true)}
+                      className="lg:hidden text-rose-600 font-bold hover:underline cursor-pointer"
+                    >
+                      Empty Trash
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setShowEmptyTrashModal(true)}
-                    className="text-rose-600 font-bold hover:underline cursor-pointer"
+                    onClick={() => setSortOrder((prev) => (prev === "newest" ? "oldest" : "newest"))}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                    title="Toggle chronological order"
                   >
-                    Empty Trash
+                    {sortOrder === "newest" ? "Newest first" : "Oldest first"}
                   </button>
-                )}
-              </div>
-
-              {selectedThreadIds.length > 0 && (
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap text-[11px]">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedThreadIds(
-                          selectedThreadIds.length === threads.length ? [] : threads.map((t) => t.id)
-                        )
-                      }
-                      className="font-bold text-indigo-700 hover:underline cursor-pointer"
-                    >
-                      {selectedThreadIds.length === threads.length ? "Clear" : "Select All"}
-                    </button>
-                    <span className="font-bold text-slate-700">{selectedThreadIds.length} selected</span>
-                  </div>
-                  <div className="flex items-center gap-1 flex-wrap">
-                    <button
-                      type="button"
-                      disabled={Boolean(mutatingEmailAction)}
-                      onClick={() => handleToggleUnread()}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                    >
-                      {mutatingEmailAction === "unread:bulk" && <Loader2 className="w-3 h-3 animate-spin" />}
-                      <span>Read/Unread</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(mutatingEmailAction)}
-                      onClick={() => handleMoveToFolder("archive")}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                    >
-                      {mutatingEmailAction === "archive:bulk" && <Loader2 className="w-3 h-3 animate-spin" />}
-                      <span>Archive</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(mutatingEmailAction)}
-                      onClick={() => handleMoveToFolder("junk")}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                    >
-                      {mutatingEmailAction === "junk:bulk" && <Loader2 className="w-3 h-3 animate-spin" />}
-                      <span>Junk</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(mutatingEmailAction)}
-                      onClick={() => handleDelete()}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                    >
-                      {mutatingEmailAction === "delete:bulk" && <Loader2 className="w-3 h-3 animate-spin" />}
-                      <span>{mutatingEmailAction === "delete:bulk" ? "Deleting..." : "Delete"}</span>
-                    </button>
-                  </div>
                 </div>
-              )}
+              </div>
             </div>
 
-            {/* Thread Cards List */}
-            <div className="space-y-1.5 max-h-[68vh] overflow-y-auto pr-0.5 chat-scrollbar">
+            {/* Bulk Selection Action Strip */}
+            {selectedThreadIds.length > 0 && (
+              <div className="px-3 py-2 bg-indigo-50/80 border-b border-indigo-100 flex items-center justify-between gap-2 flex-wrap text-[11px] shrink-0">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedThreadIds(
+                        selectedThreadIds.length === threads.length ? [] : threads.map((t) => t.id)
+                      )
+                    }
+                    className="font-bold text-indigo-700 hover:underline cursor-pointer"
+                  >
+                    {selectedThreadIds.length === threads.length ? "Clear" : "Select All"}
+                  </button>
+                  <span className="font-semibold text-indigo-950">{selectedThreadIds.length} selected</span>
+                </div>
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={Boolean(mutatingEmailAction)}
+                    onClick={() => handleToggleUnread()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    {mutatingEmailAction === "unread:bulk" && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Read/Unread</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(mutatingEmailAction)}
+                    onClick={() => handleMoveToFolder("archive")}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    {mutatingEmailAction === "archive:bulk" && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Archive</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(mutatingEmailAction)}
+                    onClick={() => handleMoveToFolder("junk")}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    {mutatingEmailAction === "junk:bulk" && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Junk</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(mutatingEmailAction)}
+                    onClick={() => handleDelete()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    {mutatingEmailAction === "delete:bulk" && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>{mutatingEmailAction === "delete:bulk" ? "Deleting..." : "Delete"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Thread Rows List */}
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 chat-scrollbar max-h-[52vh] lg:max-h-none">
               {isLoadingThreads ? (
-                <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 text-xs text-slate-500">
-                  <Loader2 className="w-5 h-5 animate-spin mx-auto mb-1 text-indigo-600" />
+                <div className="p-10 text-center text-xs text-slate-500">
+                  <Loader2 className="w-5 h-5 animate-spin mx-auto mb-1.5 text-indigo-600" />
                   Loading email threads...
                 </div>
               ) : threads.length === 0 ? (
-                <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 text-xs text-slate-500 space-y-2">
+                <div className="p-10 text-center text-xs text-slate-500 space-y-2">
                   <Mail className="w-7 h-7 text-slate-300 mx-auto" />
-                  <p className="font-bold text-slate-800">No messages in {selectedFolder}</p>
+                  <p className="font-semibold text-slate-700 capitalize">No messages in {selectedFolder}</p>
                 </div>
               ) : (
                 threads.map((thread) => {
@@ -1543,16 +1621,16 @@ export default function EmailsPage() {
                     <div
                       key={thread.id}
                       onClick={() => handleSelectThread(thread)}
-                      className={`p-3 rounded-2xl border transition cursor-pointer space-y-1 shadow-2xs ${
+                      className={`px-3.5 py-3 transition cursor-pointer border-l-[3px] ${
                         active
-                          ? "bg-slate-900 text-white border-slate-900"
+                          ? "bg-indigo-50/75 border-l-indigo-600"
                           : thread.unread
-                          ? "bg-white border-indigo-300 hover:border-indigo-400"
-                          : "bg-white border-slate-200 hover:border-slate-300"
+                          ? "bg-white hover:bg-slate-50/90 border-l-indigo-300"
+                          : "bg-white hover:bg-slate-50/80 border-l-transparent"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1561,147 +1639,210 @@ export default function EmailsPage() {
                                 prev.includes(thread.id) ? prev.filter((x) => x !== thread.id) : [...prev, thread.id]
                               );
                             }}
-                            className="shrink-0 cursor-pointer"
+                            className="shrink-0 cursor-pointer text-slate-400 hover:text-indigo-600"
+                            aria-label="Select thread"
                           >
                             {isChecked ? (
-                              <CheckSquare className="w-3.5 h-3.5 text-indigo-400" />
+                              <CheckSquare className="w-3.5 h-3.5 text-indigo-600" />
                             ) : (
-                              <Square className={`w-3.5 h-3.5 ${active ? "text-slate-400" : "text-slate-300"}`} />
+                              <Square className={`w-3.5 h-3.5 ${active ? "text-indigo-300" : "text-slate-300"}`} />
                             )}
                           </button>
+
                           {thread.unread && (
-                            <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
+                            <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />
                           )}
-                          <span className={`text-xs font-extrabold truncate ${active ? "text-white" : "text-slate-900"}`}>
-                            {thread.authorName || thread.authorEmail}
+
+                          <span
+                            className={`text-xs truncate ${
+                              thread.unread || active
+                                ? "font-bold text-slate-900"
+                                : "font-semibold text-slate-800"
+                            }`}
+                          >
+                            {selectedFolder === "sent" || selectedFolder === "scheduled" || selectedFolder === "drafts"
+                              ? `To: ${thread.authorName || thread.authorEmail}`
+                              : thread.authorName || thread.authorEmail}
                           </span>
                         </div>
-                        <span className={`text-[10px] font-mono shrink-0 ${active ? "text-slate-300" : "text-slate-400"}`}>
-                          {new Date(thread.lastMessageAt).toLocaleDateString([], { month: "short", day: "numeric" })}
-                        </span>
-                      </div>
 
-                      <div className={`text-xs font-bold truncate ${active ? "text-slate-100" : "text-slate-800"}`}>
-                        {thread.subject}
-                      </div>
-                      <p className={`text-[11px] line-clamp-1 ${active ? "text-slate-300" : "text-slate-500"}`}>
-                        {thread.snippet}
-                      </p>
-
-                      <div className="flex items-center justify-between pt-0.5 text-[10px]">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {thread.isFlagged && (
+                            <Flag className="w-3 h-3 fill-amber-400 text-amber-500" />
+                          )}
                           <span
-                            className={`font-bold px-1.5 py-0.2 rounded border ${
+                            className={`text-[10px] font-medium ${
+                              active ? "text-indigo-700 font-semibold" : "text-slate-400"
+                            }`}
+                          >
+                            {formatEmailListTime(thread.lastMessageAt)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="pl-5.5 mt-0.5 space-y-0.5">
+                        <div
+                          className={`text-xs truncate ${
+                            thread.unread ? "font-bold text-slate-900" : "font-medium text-slate-800"
+                          }`}
+                        >
+                          {thread.subject}
+                        </div>
+                        <p className="text-[11px] text-slate-500 line-clamp-1">
+                          {thread.snippet}
+                        </p>
+
+                        <div className="flex items-center gap-1.5 pt-1 text-[10px]">
+                          <span
+                            className={`font-medium px-1.5 py-0.5 rounded border ${
                               active
-                                ? "bg-white/10 border-white/20 text-slate-200"
-                                : "bg-slate-100 border-slate-200 text-slate-600"
+                                ? "bg-white border-indigo-200/80 text-indigo-800"
+                                : "bg-slate-100/80 border-slate-200/80 text-slate-600"
                             }`}
                           >
                             {thread.brandName}
                           </span>
                           {linkedLead && (
-                            <span
-                              className={`font-bold px-1.5 py-0.2 rounded ${
-                                active ? "bg-emerald-500/20 text-emerald-200" : "bg-emerald-50 text-emerald-700"
-                              }`}
-                            >
+                            <span className="font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/70">
                               {linkedLead.pipelineStage}
                             </span>
                           )}
                         </div>
-                        {thread.isFlagged && <Flag className="w-3 h-3 fill-amber-400 text-amber-400" />}
                       </div>
                     </div>
                   );
                 })
               )}
             </div>
-          </div>
+          </section>
 
-          {/* Right Column (7 cols): Linked CRM Lead Card + Email Thread Reader & Reply */}
-          <div className="lg:col-span-7 space-y-3">
+          {/* Pane 3: Reading Pane & Integrated CRM Ribbon (6 cols) */}
+          <main className="lg:col-span-6 flex flex-col min-w-0 min-h-0 bg-slate-50/35">
             {!activeThread ? (
-              <div className="p-12 text-center bg-white rounded-2xl border border-slate-200 text-xs text-slate-500 space-y-2">
-                <Mail className="w-8 h-8 text-slate-300 mx-auto" />
-                <p className="font-bold text-slate-800">Select an email thread to inspect</p>
+              <div className="flex-1 flex flex-col items-center justify-center p-10 text-center space-y-2.5 text-slate-500">
+                <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-500 flex items-center justify-center">
+                  <Mail className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-bold text-slate-800">No conversation selected</p>
+                <p className="text-xs text-slate-500 max-w-xs">
+                  Choose an email thread from the middle list to read messages, track opens, or reply.
+                </p>
               </div>
             ) : (
               <>
-                {/* 1. EMBEDDED CRM LEAD CARD FOR THIS EMAIL THREAD */}
+                {/* 1. Email Subject & Toolbar Header */}
+                <div className="px-5 py-3.5 bg-white border-b border-slate-200/80 flex items-start justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 leading-snug break-words">
+                      {activeThread.subject}
+                    </h2>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      <span className="font-medium text-slate-700">{activeThread.authorName}</span>{" "}
+                      <span>&lt;{activeThread.authorEmail}&gt;</span>
+                      <span className="mx-1.5 text-slate-300">&bull;</span>
+                      <span>
+                        Brand: <strong className="text-slate-700">{activeThread.brandName}</strong>
+                      </span>
+                    </p>
+                  </div>
+
+                  <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white divide-x divide-slate-200 shadow-2xs shrink-0 overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={Boolean(mutatingEmailAction)}
+                      onClick={() => handleToggleUnread(activeThread.id)}
+                      className="p-1.5 hover:bg-slate-50 text-slate-500 hover:text-slate-800 cursor-pointer disabled:opacity-60 disabled:cursor-wait transition"
+                      title={activeThread.unread ? "Mark read" : "Mark unread"}
+                    >
+                      {mutatingEmailAction === `unread:${activeThread.id}` ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                      ) : activeThread.unread ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(mutatingEmailAction)}
+                      onClick={() => handleMoveToFolder("archive", activeThread.id)}
+                      className="p-1.5 hover:bg-slate-50 text-slate-500 hover:text-slate-800 cursor-pointer disabled:opacity-60 disabled:cursor-wait transition"
+                      title="Archive"
+                    >
+                      {mutatingEmailAction === `archive:${activeThread.id}` ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                      ) : (
+                        <Archive className="w-4 h-4" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleFlag(activeThread.id, activeThread.isFlagged)}
+                      className="p-1.5 hover:bg-slate-50 text-slate-500 hover:text-amber-600 cursor-pointer transition"
+                      title="Flag"
+                    >
+                      <Flag className={`w-4 h-4 ${activeThread.isFlagged ? "fill-amber-500 text-amber-500" : ""}`} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(mutatingEmailAction)}
+                      onClick={() => handleDelete(activeThread.id)}
+                      className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer disabled:opacity-100 disabled:cursor-wait transition"
+                      title={mutatingEmailAction === `delete:${activeThread.id}` ? "Deleting..." : "Delete"}
+                    >
+                      {mutatingEmailAction === `delete:${activeThread.id}` ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-rose-600" />
+                      ) : (
+                        <Trash2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. Integrated Slim CRM Lead Ribbon */}
                 {activeThreadLead ? (
-                  <div className="rounded-2xl border border-slate-200 bg-white shadow-2xs overflow-hidden">
-                    <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
-                      <div className="flex items-center gap-2 min-w-0">
+                  <div className="bg-slate-50/90 border-b border-slate-200/80 shrink-0">
+                    <div className="px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
                         <button
                           type="button"
                           onClick={() => setIsThreadLeadExpanded((p) => !p)}
-                          className="p-1 rounded-lg hover:bg-slate-200/70 text-slate-500 cursor-pointer"
-                          title="Expand CRM Lead Card"
+                          className="p-0.5 rounded-md hover:bg-slate-200/70 text-slate-500 cursor-pointer"
+                          title="Expand CRM Lead Details"
                         >
                           <ChevronRight
-                            className={`w-4 h-4 transition-transform ${
+                            className={`w-3.5 h-3.5 transition-transform ${
                               isThreadLeadExpanded ? "rotate-90 text-indigo-600" : ""
                             }`}
                           />
                         </button>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span
-                              onClick={() => setIsThreadLeadExpanded((p) => !p)}
-                              className="font-extrabold text-xs text-slate-900 cursor-pointer hover:text-indigo-600"
-                            >
-                              {activeThreadLead.authorName}
-                            </span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
-                              {activeThreadLead.brandName}
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getStageBadgeStyle(
-                                activeThreadLead.pipelineStage
-                              )}`}
-                            >
-                              {activeThreadLead.pipelineStage}
-                            </span>
-                            <span className="text-xs font-black text-emerald-700">
-                              ${activeThreadLead.dealValue.toLocaleString()}
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-slate-500">
-                            Rep: <strong className="text-slate-700">{formatRepFromStaffList(activeThreadLead.closerPersona, users, activeThreadLead.brandName, activeThreadLead.closerId)}</strong>
-                            <span className="mx-1.5 text-slate-300">&bull;</span>
-                            <span>{activeThreadLead.genre}</span>
-                          </div>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setIsThreadLeadExpanded((p) => !p)}
+                          className="font-bold text-xs text-slate-900 hover:text-indigo-600 cursor-pointer truncate max-w-[160px]"
+                        >
+                          {activeThreadLead.authorName}
+                        </button>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${getStageBadgeStyle(
+                            activeThreadLead.pipelineStage
+                          )}`}
+                        >
+                          {activeThreadLead.pipelineStage}
+                        </span>
+                        <span className="text-[11px] font-bold text-emerald-700">
+                          ${activeThreadLead.dealValue.toLocaleString()}
+                        </span>
+                        <span className="hidden xl:inline text-[11px] text-slate-500 truncate max-w-[180px]">
+                          &bull; {formatRepFromStaffList(activeThreadLead.closerPersona, users, activeThreadLead.brandName, activeThreadLead.closerId)}
+                        </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => setFollowupModalLead(activeThreadLead)}
-                          className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
-                        >
-                          <CalendarClock className="w-3 h-3" />
-                          <span>Follow-up</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setInteractionModalLead(activeThreadLead)}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 font-semibold text-[11px] cursor-pointer"
-                        >
-                          Interaction
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setTimelineModalLead(activeThreadLead)}
-                          className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
-                          title="Timeline"
-                        >
-                          <Activity className="w-3.5 h-3.5" />
-                        </button>
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => setEditingLead(activeThreadLead)}
-                          className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
+                          className="p-1.5 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-slate-500 hover:text-slate-800 cursor-pointer transition"
                           title="Edit Lead"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
@@ -1710,22 +1851,21 @@ export default function EmailsPage() {
                     </div>
 
                     {isThreadLeadExpanded && (
-                      <ExpandableLeadCardDetails
-                        lead={activeThreadLead}
-                        mode="followups"
-                        onEditLead={(l) => setEditingLead(l)}
-                        onScheduleFollowup={(l) => setFollowupModalLead(l)}
-                        onRecordInteraction={(l) => setInteractionModalLead(l)}
-                        onOpenTranscript={(l) => setTranscriptModalLead(l)}
-                        onOpenTimeline={(l) => setTimelineModalLead(l)}
-                      />
+                      <div className="border-t border-slate-200/80 bg-white">
+                        <ExpandableLeadCardDetails
+                          lead={activeThreadLead}
+                          mode="emails"
+                          onEditLead={(l) => setEditingLead(l)}
+                          onOpenTranscript={(l) => setTranscriptModalLead(l)}
+                        />
+                      </div>
                     )}
                   </div>
                 ) : (
-                  <div className="px-4 py-2.5 rounded-2xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs">
-                    <div className="text-slate-600">
-                      Not linked to a CRM Lead yet ({activeThread.authorEmail})
-                    </div>
+                  <div className="px-5 py-2 bg-slate-50/90 border-b border-slate-200/80 flex items-center justify-between gap-2 text-xs shrink-0">
+                    <span className="text-slate-500 truncate">
+                      Unlinked contact ({activeThread.authorEmail})
+                    </span>
                     <button
                       type="button"
                       onClick={() =>
@@ -1735,479 +1875,483 @@ export default function EmailsPage() {
                           brandName: activeThread.brandName,
                         })
                       }
-                      className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 transition"
                     >
-                      <UserPlus className="w-3.5 h-3.5 text-emerald-400" />
+                      <UserPlus className="w-3.5 h-3.5" />
                       <span>Save as CRM Lead</span>
                     </button>
                   </div>
                 )}
 
-                {/* 2. THREAD CONVERSATION & REPLY CARD */}
-                <div className="rounded-2xl border border-slate-200 bg-white shadow-2xs overflow-hidden">
-                  {/* Thread Toolbar */}
-                  <div className="p-4 border-b border-slate-200 flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h2 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug">
-                        {activeThread.subject}
-                      </h2>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {activeThread.authorName} &lt;{activeThread.authorEmail}&gt; &bull; Brand:{" "}
-                        <strong className="text-slate-700">{activeThread.brandName}</strong>
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        disabled={Boolean(mutatingEmailAction)}
-                        onClick={() => handleToggleUnread(activeThread.id)}
-                        className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                        title={activeThread.unread ? "Mark read" : "Mark unread"}
+                {/* 3. Email Conversation Stream */}
+                <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 chat-scrollbar min-h-[220px]">
+                  {activeThread.messages?.map((msg, idx) => {
+                    const isCloser = msg.senderType === "closer";
+                    let attachments: EmailAttachment[] = [];
+                    if (msg.attachmentsJson) {
+                      try {
+                        attachments = JSON.parse(msg.attachmentsJson);
+                      } catch {}
+                    }
+                    return (
+                      <div
+                        key={msg.id || idx}
+                        className="p-4 rounded-xl border border-slate-200/90 bg-white shadow-2xs space-y-3"
                       >
-                        {mutatingEmailAction === `unread:${activeThread.id}` ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-                        ) : activeThread.unread ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(mutatingEmailAction)}
-                        onClick={() => handleMoveToFolder("archive", activeThread.id)}
-                        className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                        title="Archive"
-                      >
-                        {mutatingEmailAction === `archive:${activeThread.id}` ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-                        ) : (
-                          <Archive className="w-4 h-4" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleFlag(activeThread.id, activeThread.isFlagged)}
-                        className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
-                        title="Flag"
-                      >
-                        <Flag className={`w-4 h-4 ${activeThread.isFlagged ? "fill-amber-500 text-amber-500" : ""}`} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(mutatingEmailAction)}
-                        onClick={() => handleDelete(activeThread.id)}
-                        className="p-1.5 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer disabled:opacity-100 disabled:cursor-wait"
-                        title={mutatingEmailAction === `delete:${activeThread.id}` ? "Deleting..." : "Delete"}
-                      >
-                        {mutatingEmailAction === `delete:${activeThread.id}` ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-rose-600" />
-                        ) : (
-                          <Trash2 className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Messages */}
-                  <div className="p-4 space-y-3 max-h-[45vh] overflow-y-auto chat-scrollbar">
-                    {activeThread.messages?.map((msg, idx) => {
-                      const isCloser = msg.senderType === "closer";
-                      let attachments: EmailAttachment[] = [];
-                      if (msg.attachmentsJson) {
-                        try {
-                          attachments = JSON.parse(msg.attachmentsJson);
-                        } catch {}
-                      }
-                      return (
-                        <div
-                          key={msg.id || idx}
-                          className={`p-3.5 rounded-xl border space-y-2 ${
-                            isCloser ? "bg-slate-50/70 border-slate-200" : "bg-white border-slate-200 shadow-2xs"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between pb-2 border-b border-slate-100 text-xs flex-wrap gap-1.5">
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-slate-900">{msg.senderName}</span>
-                              <span className="text-[11px] font-mono text-slate-400">&lt;{msg.senderEmail}&gt;</span>
-                              {isCloser && (
-                                <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
-                                  Sent
-                                </span>
-                              )}
-                              {isCloser && msg.openCount > 0 && (
-                                <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                  Opened ({msg.openCount})
-                                </span>
-                              )}
+                        <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-slate-100">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div
+                              className={`w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 border ${
+                                isCloser
+                                  ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                  : "bg-slate-100 text-slate-700 border-slate-200"
+                              }`}
+                            >
+                              {getInitials(msg.senderName || msg.senderEmail)}
                             </div>
-                            <span className="text-[10px] text-slate-400">
-                              {new Date(msg.sentAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
-                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-bold text-slate-900 truncate">
+                                  {msg.senderName}
+                                </span>
+                                <span className="text-[11px] text-slate-400 truncate">
+                                  &lt;{msg.senderEmail}&gt;
+                                </span>
+                                {isCloser && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/80">
+                                    Sent
+                                  </span>
+                                )}
+                                {isCloser && msg.openCount > 0 && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                                    Opened ({msg.openCount})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                                To {msg.recipientName || msg.recipientEmail} &lt;{msg.recipientEmail}&gt;
+                              </div>
+                            </div>
                           </div>
 
-                          <div
-                            className="text-xs text-slate-800 leading-relaxed prose prose-xs max-w-none"
-                            dangerouslySetInnerHTML={{ __html: stripTrackingPixels(msg.bodyHtml) }}
-                          />
+                          <span className="text-[11px] text-slate-400 shrink-0 whitespace-nowrap">
+                            {new Date(msg.sentAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+                          </span>
+                        </div>
 
-                          {attachments.length > 0 && (
-                            <div className="pt-2 border-t border-slate-100 flex items-center gap-2 flex-wrap">
-                              {attachments.map((att, aIdx) => (
+                        <div
+                          className="text-[13px] text-slate-700 leading-relaxed crm-email-html overflow-x-auto break-words"
+                          dangerouslySetInnerHTML={{ __html: stripTrackingPixels(msg.bodyHtml) }}
+                        />
+
+                        {attachments.length > 0 && (
+                          <div className="pt-2.5 border-t border-slate-100 flex items-center gap-2 flex-wrap">
+                            {attachments.map((att, aIdx) => {
+                              const downloadHref = att.fileUrl || att.dataUrl;
+                              if (downloadHref) {
+                                return (
+                                  <a
+                                    key={aIdx}
+                                    href={downloadHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    download={att.name}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 text-[11px] font-semibold text-slate-700 hover:text-indigo-700 flex items-center gap-1.5 transition"
+                                  >
+                                    <Paperclip className="w-3 h-3 text-slate-400" />
+                                    <span className="truncate max-w-[200px]">{att.name}</span>
+                                    <span className="text-[10px] text-slate-400 font-mono">({att.size})</span>
+                                    <Download className="w-3 h-3 text-indigo-500 ml-0.5" />
+                                  </a>
+                                );
+                              }
+                              return (
                                 <div
                                   key={aIdx}
-                                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 flex items-center gap-1.5"
+                                  className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-700 flex items-center gap-1.5"
                                 >
                                   <Paperclip className="w-3 h-3 text-slate-400" />
-                                  <span>{att.name}</span>
+                                  <span className="truncate max-w-[200px]">{att.name}</span>
                                   <span className="text-[10px] text-slate-400 font-mono">({att.size})</span>
                                 </div>
-                              ))}
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* 4. Bottom Action Dock: Scheduled / Draft / Reply Controls */}
+                <div className="px-5 py-3 border-t border-slate-200/80 bg-white shrink-0 space-y-2.5">
+                  {activeThread.folder === "scheduled" ? (
+                    (() => {
+                      const schedMsg =
+                        activeThread.messages?.find((m) => m.status === "queued") ||
+                        activeThread.messages?.find((m) => m.status === "failed");
+                      let lastErr = "";
+                      if (schedMsg?.scheduledMetaJson) {
+                        try {
+                          lastErr = JSON.parse(schedMsg.scheduledMetaJson).lastError || "";
+                        } catch {}
+                      }
+                      const isFailed = schedMsg?.status === "failed";
+                      return (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span
+                              className={`text-xs font-semibold flex items-center gap-1.5 ${
+                                isFailed ? "text-rose-700" : "text-indigo-700"
+                              }`}
+                            >
+                              <Clock className="w-3.5 h-3.5" />
+                              <span>
+                                {isFailed
+                                  ? "Scheduled send failed"
+                                  : `Scheduled for ${
+                                      schedMsg?.scheduledFor
+                                        ? new Date(schedMsg.scheduledFor).toLocaleString()
+                                        : "Queued"
+                                    }`}
+                              </span>
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleScheduledAction(activeThread.id, "cancel")}
+                                className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs cursor-pointer"
+                              >
+                                Cancel Schedule
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleScheduledAction(activeThread.id, "send_now")}
+                                className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>{isFailed ? "Retry Now" : "Send Now"}</span>
+                              </button>
+                            </div>
+                          </div>
+                          {isFailed && lastErr && (
+                            <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium">
+                              Error: {lastErr}
                             </div>
                           )}
                         </div>
                       );
-                    })}
-                  </div>
-
-                  {/* Inline Actions: Scheduled Controls OR Resume Draft OR Reply / Reply All / Forward */}
-                  <div className="p-3.5 border-t border-slate-200 bg-slate-50/50 space-y-2.5">
-                    {activeThread.folder === "scheduled" ? (
-                      (() => {
-                        const schedMsg =
-                          activeThread.messages?.find((m) => m.status === "queued") ||
-                          activeThread.messages?.find((m) => m.status === "failed");
-                        let lastErr = "";
-                        if (schedMsg?.scheduledMetaJson) {
-                          try {
-                            lastErr = JSON.parse(schedMsg.scheduledMetaJson).lastError || "";
-                          } catch {}
-                        }
-                        const isFailed = schedMsg?.status === "failed";
-                        return (
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <span
-                                className={`text-xs font-semibold flex items-center gap-1.5 ${
-                                  isFailed ? "text-rose-700" : "text-indigo-800"
-                                }`}
-                              >
-                                <Clock className="w-3.5 h-3.5" />
-                                <span>
-                                  {isFailed
-                                    ? "Scheduled send failed"
-                                    : `Scheduled for ${
-                                        schedMsg?.scheduledFor
-                                          ? new Date(schedMsg.scheduledFor).toLocaleString()
-                                          : "Queued"
-                                      }`}
-                                </span>
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => handleScheduledAction(activeThread.id, "cancel")}
-                                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer"
-                                >
-                                  Cancel Schedule
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleScheduledAction(activeThread.id, "send_now")}
-                                  className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <Send className="w-3.5 h-3.5 text-emerald-400" />
-                                  <span>{isFailed ? "Retry Now" : "Send Now"}</span>
-                                </button>
-                              </div>
-                            </div>
-                            {isFailed && lastErr && (
-                              <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium">
-                                Error: {lastErr}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()
-                    ) : activeThread.folder === "drafts" ? (
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="text-xs font-semibold text-slate-600">
-                          Saved Draft &mdash; Ready to edit or dispatch
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleResumeDraft(activeThread)}
-                          className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>Resume &amp; Send Draft</span>
-                        </button>
-                      </div>
-                    ) : !isReplyOpen ? (
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyMode("reply");
-                            setReplyForwardTo("");
-                            setReplyCc("");
-                            setIsReplyOpen(true);
-                          }}
-                          className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Reply className="w-3.5 h-3.5" />
-                          <span>Reply</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyMode("replyAll");
-                            setReplyForwardTo("");
-                            setReplyCc("");
-                            setIsReplyOpen(true);
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <ReplyAll className="w-3.5 h-3.5" />
-                          <span>Reply All</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const lastMsg = activeThread.messages?.[activeThread.messages.length - 1];
-                            setReplyMode("forward");
-                            setReplyForwardTo("");
-                            setReplyCc("");
-                            if (lastMsg) {
-                              setReplyText(
-                                `<p></p><br/><div style="border-left:2px solid #cbd5e1;padding-left:10px;color:#475569;font-size:12px;"><strong>---------- Forwarded message ----------</strong><br/>From: ${lastMsg.senderName} &lt;${lastMsg.senderEmail}&gt;<br/>Subject: ${lastMsg.subject}<br/><br/>${lastMsg.bodyHtml}</div>`
-                              );
-                            }
-                            setIsReplyOpen(true);
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Forward className="w-3.5 h-3.5" />
-                          <span>Forward</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="space-y-2 bg-white p-3 rounded-xl border border-slate-200">
-                        <div className="flex items-center justify-between gap-2 flex-wrap text-xs pb-1.5 border-b border-slate-100">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-bold text-slate-800">
-                              {replyMode === "forward"
-                                ? "Forward Email"
-                                : replyMode === "replyAll"
-                                ? `Reply All to ${activeThread.authorName}`
-                                : `Replying to ${activeThread.authorName}`}
-                            </span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
-                              From: {activeReplyPersona?.pseudonymName || currentPersona}
-                              {activeReplyPersona?.brandEmail
-                                ? ` <${activeReplyPersona.brandEmail}>`
-                                : ` — No email assigned for ${activeThread.brandName}`}
-                            </span>
-                          </div>
-
-                          {replyMode !== "forward" && (
-                            <div className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200 gap-0.5">
-                              <button
-                                type="button"
-                                onClick={() => setReplyWriteMode("template")}
-                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
-                                  replyWriteMode === "template"
-                                    ? "bg-white text-slate-900 shadow-2xs"
-                                    : "text-slate-600 hover:text-slate-900"
-                                }`}
-                              >
-                                Manual Reply
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setReplyWriteMode("ai")}
-                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition flex items-center gap-1 cursor-pointer ${
-                                  replyWriteMode === "ai"
-                                    ? "bg-indigo-600 text-white shadow-2xs"
-                                    : "text-slate-600 hover:text-slate-900"
-                                }`}
-                              >
-                                <Sparkles className="w-3 h-3" />
-                                <span>AI Personalization</span>
-                              </button>
-                            </div>
-                          )}
+                    })()
+                  ) : activeThread.folder === "drafts" ? (
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-slate-600">
+                        Saved Draft &mdash; Ready to edit or send
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleResumeDraft(activeThread)}
+                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Resume &amp; Send Draft</span>
+                      </button>
+                    </div>
+                  ) : !isReplyOpen ? (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lastMsg = activeThread.messages?.[activeThread.messages.length - 1];
+                          setReplyMode("reply");
+                          setReplyForwardTo("");
+                          setReplyCc("");
+                          setReplyAttachments([]);
+                          if (lastMsg) {
+                            setReplyText(
+                              `<p></p><p><br/></p><blockquote><strong>On ${new Date(lastMsg.sentAt).toLocaleString()}, ${lastMsg.senderName} wrote:</strong><br/>${stripTrackingPixels(lastMsg.bodyHtml)}</blockquote>`
+                            );
+                          } else {
+                            setReplyText("<p></p>");
+                          }
+                          setIsReplyOpen(true);
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+                      >
+                        <Reply className="w-3.5 h-3.5" />
+                        <span>Reply</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lastMsg = activeThread.messages?.[activeThread.messages.length - 1];
+                          setReplyMode("replyAll");
+                          setReplyForwardTo("");
+                          setReplyCc("");
+                          setReplyAttachments([]);
+                          if (lastMsg) {
+                            setReplyText(
+                              `<p></p><p><br/></p><blockquote><strong>On ${new Date(lastMsg.sentAt).toLocaleString()}, ${lastMsg.senderName} wrote:</strong><br/>${stripTrackingPixels(lastMsg.bodyHtml)}</blockquote>`
+                            );
+                          } else {
+                            setReplyText("<p></p>");
+                          }
+                          setIsReplyOpen(true);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition"
+                      >
+                        <ReplyAll className="w-3.5 h-3.5" />
+                        <span>Reply All</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lastMsg = activeThread.messages?.[activeThread.messages.length - 1];
+                          setReplyMode("forward");
+                          setReplyForwardTo("");
+                          setReplyCc("");
+                          let carriedAtts: EmailAttachment[] = [];
+                          if (lastMsg?.attachmentsJson) {
+                            try {
+                              carriedAtts = JSON.parse(lastMsg.attachmentsJson);
+                            } catch {}
+                          }
+                          setReplyAttachments(carriedAtts);
+                          if (lastMsg) {
+                            setReplyText(
+                              `<p></p><p><br/></p><blockquote><strong>---------- Forwarded message ----------</strong><br/>From: ${lastMsg.senderName} &lt;${lastMsg.senderEmail}&gt;<br/>Subject: ${lastMsg.subject}<br/><br/>${stripTrackingPixels(lastMsg.bodyHtml)}</blockquote>`
+                            );
+                          } else {
+                            setReplyText("<p></p>");
+                          }
+                          setIsReplyOpen(true);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition"
+                      >
+                        <Forward className="w-3.5 h-3.5" />
+                        <span>Forward</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 bg-slate-50/70 p-3 rounded-xl border border-slate-200">
+                      <div className="flex items-center justify-between gap-2 flex-wrap text-xs pb-2 border-b border-slate-200/70">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-800">
+                            {replyMode === "forward"
+                              ? "Forward Email"
+                              : replyMode === "replyAll"
+                              ? `Reply All to ${activeThread.authorName}`
+                              : `Replying to ${activeThread.authorName}`}
+                          </span>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            From: {activeReplyPersona?.pseudonymName || currentPersona}
+                            {activeReplyPersona?.brandEmail
+                              ? ` <${activeReplyPersona.brandEmail}>`
+                              : ` — No email assigned for ${activeThread.brandName}`}
+                          </span>
                         </div>
 
-                        {replyMode === "forward" && (
-                          <div className="flex items-center gap-2 text-xs">
-                            <span className="font-bold text-slate-600 w-16">Forward To</span>
-                            <input
-                              type="email"
-                              required
-                              value={replyForwardTo}
-                              onChange={(e) => setReplyForwardTo(e.target.value)}
-                              placeholder="colleague@domain.com"
-                              className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-slate-900"
-                            />
+                        {replyMode !== "forward" && (
+                          <div className="inline-flex p-0.5 rounded-lg bg-white border border-slate-200 gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setReplyWriteMode("template")}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                                replyWriteMode === "template"
+                                  ? "bg-indigo-50 text-indigo-700"
+                                  : "text-slate-600 hover:text-slate-900"
+                              }`}
+                            >
+                              Manual Reply
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReplyWriteMode("ai")}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition flex items-center gap-1 cursor-pointer ${
+                                replyWriteMode === "ai"
+                                  ? "bg-indigo-600 text-white"
+                                  : "text-slate-600 hover:text-slate-900"
+                              }`}
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>AI Personalization</span>
+                            </button>
                           </div>
                         )}
+                      </div>
 
-                        {replyMode === "replyAll" && (
-                          <div className="flex items-center gap-2 text-xs">
-                            <span className="font-bold text-slate-600 w-16">Cc</span>
-                            <input
-                              type="text"
-                              value={replyCc}
-                              onChange={(e) => setReplyCc(e.target.value)}
-                              placeholder="Optional Cc email(s), comma-separated"
-                              className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-slate-900"
-                            />
-                          </div>
-                        )}
-
-                        {replyMode !== "forward" && replyWriteMode === "ai" && (
-                          <AiEmailAssistantPanel
-                            mode="individual"
-                            emailMode="reply"
-                            compact
-                            defaultOpen
-                            brandId={activeThread.brandId || null}
-                            brandName={activeThread.brandName || null}
-                            repName={activeReplyPersona?.pseudonymName || currentPersona}
-                            leadId={activeThread.leadId || null}
-                            recipientName={activeThread.authorName || null}
-                            recipientEmail={activeThread.authorEmail || null}
-                            latestInboundEmail={(() => {
-                              const inbound = [...(activeThread.messages || [])]
-                                .reverse()
-                                .find((m) => m.senderType === "author") ||
-                                activeThread.messages?.[activeThread.messages.length - 1];
-                              return inbound
-                                ? `${inbound.senderName}: ${stripHtml(inbound.bodyHtml).slice(0, 1400)}`
-                                : null;
-                            })()}
-                            existingSubject={activeThread.subject}
-                            existingBodyHtml={replyText}
-                            personalizationEnabled={replyAiPersonalize}
-                            onTogglePersonalization={setReplyAiPersonalize}
-                            onApplyResult={(res) => {
-                              setReplyText(res.bodyHtml);
-                              toast.success("AI reply draft inserted");
-                            }}
+                      {replyMode === "forward" && (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-bold text-slate-600 w-16">Forward To</span>
+                          <input
+                            type="email"
+                            required
+                            value={replyForwardTo}
+                            onChange={(e) => setReplyForwardTo(e.target.value)}
+                            placeholder="colleague@domain.com"
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-slate-900 focus:outline-none focus:border-indigo-400"
                           />
-                        )}
+                        </div>
+                      )}
 
-                        <TipTapEmailEditor
-                          content={replyText}
-                          onChange={setReplyText}
-                          placeholder="Write your reply..."
-                          minHeight="120px"
-                          brandName={activeThread.brandName || "Sales Desk"}
-                          closerPersona={activeReplyPersona?.pseudonymName || currentPersona}
-                          closerPhone={activeReplyPersona?.virtualPhoneDid || currentUser?.virtualPhoneDid || ""}
-                          brands={availableComposeBrands}
+                      {replyMode === "replyAll" && (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-bold text-slate-600 w-16">Cc</span>
+                          <input
+                            type="text"
+                            value={replyCc}
+                            onChange={(e) => setReplyCc(e.target.value)}
+                            placeholder="Optional Cc email(s), comma-separated"
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-slate-900 focus:outline-none focus:border-indigo-400"
+                          />
+                        </div>
+                      )}
+
+                      {replyMode !== "forward" && replyWriteMode === "ai" && (
+                        <AiEmailAssistantPanel
+                          mode="individual"
+                          emailMode="reply"
+                          compact
+                          defaultOpen
+                          brandId={activeThread.brandId || null}
+                          brandName={activeThread.brandName || null}
+                          repName={activeReplyPersona?.pseudonymName || currentPersona}
+                          leadId={activeThread.leadId || null}
+                          recipientName={activeThread.authorName || null}
+                          recipientEmail={activeThread.authorEmail || null}
+                          latestInboundEmail={(() => {
+                            const inbound = [...(activeThread.messages || [])]
+                              .reverse()
+                              .find((m) => m.senderType === "author") ||
+                              activeThread.messages?.[activeThread.messages.length - 1];
+                            return inbound
+                              ? `${inbound.senderName}: ${stripHtml(inbound.bodyHtml).slice(0, 1400)}`
+                              : null;
+                          })()}
+                          existingSubject={activeThread.subject}
+                          existingBodyHtml={replyText}
+                          personalizationEnabled={replyAiPersonalize}
+                          onTogglePersonalization={setReplyAiPersonalize}
+                          onApplyResult={(res) => {
+                            setReplyText(res.bodyHtml);
+                            toast.success("AI reply draft inserted");
+                          }}
                         />
+                      )}
 
-                        {replyAttachments.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {replyAttachments.map((att, idx) => (
-                              <span
-                                key={idx}
-                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                      <TipTapEmailEditor
+                        content={replyText}
+                        onChange={setReplyText}
+                        placeholder="Write your reply..."
+                        minHeight="120px"
+                        brandName={activeThread.brandName || "Sales Desk"}
+                        closerPersona={activeReplyPersona?.pseudonymName || currentPersona}
+                        closerPhone={activeReplyPersona?.virtualPhoneDid || currentUser?.virtualPhoneDid || ""}
+                        brands={availableComposeBrands}
+                      />
+
+                      {replyAttachments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {replyAttachments.map((att, idx) => (
+                            <span
+                              key={idx}
+                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-700"
+                            >
+                              <Paperclip className="w-3 h-3 text-slate-400" />
+                              <span>{att.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => setReplyAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                                className="text-slate-400 hover:text-rose-600 cursor-pointer"
                               >
-                                <Paperclip className="w-3 h-3 text-slate-400" />
-                                <span>{att.name}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setReplyAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
-                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
-                          <div className="flex items-center gap-1.5">
-                            <label className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center gap-1 cursor-pointer">
-                              <Paperclip className="w-3 h-3 text-slate-500" />
-                              <span>Attach</span>
-                              <input
-                                type="file"
-                                multiple
-                                className="hidden"
-                                onChange={async (e) => {
-                                  const added = await readFilesAsAttachments(e.target.files);
-                                  if (added.length) setReplyAttachments((prev) => [...prev, ...added]);
-                                  e.target.value = "";
-                                }}
-                              />
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReplyText((prev) => `${prev}${buildPersonaSignatureHtml(activeThread.brandName, activeReplyPersona)}`)
-                              }
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
-                            >
-                              + Signature
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setContractModalTarget("reply")}
-                              className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800 flex items-center gap-1 cursor-pointer"
-                            >
-                              <FileSignature className="w-3 h-3 text-emerald-700" />
-                              <span>Contract</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setPaymentModalTarget("reply")}
-                              className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[11px] font-bold text-amber-800 flex items-center gap-1 cursor-pointer"
-                            >
-                              <CreditCard className="w-3 h-3 text-amber-700" />
-                              <span>Payment Link</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setPackageModalTarget("reply")}
-                              className="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-bold text-indigo-800 flex items-center gap-1 cursor-pointer"
-                            >
-                              <Package className="w-3 h-3 text-indigo-700" />
-                              <span>Package</span>
-                            </button>
-                          </div>
+                      <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <label className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 flex items-center gap-1 cursor-pointer">
+                            <Paperclip className="w-3 h-3 text-slate-500" />
+                            <span>Attach</span>
+                            <input
+                              type="file"
+                              multiple
+                              className="hidden"
+                              onChange={async (e) => {
+                                const added = await readFilesAsAttachments(e.target.files);
+                                if (added.length) setReplyAttachments((prev) => [...prev, ...added]);
+                                e.target.value = "";
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReplyText((prev) => `${prev}${buildPersonaSignatureHtml(activeThread.brandName, activeReplyPersona)}`)
+                            }
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                          >
+                            + Signature
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setContractModalTarget("reply")}
+                            className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800 flex items-center gap-1 cursor-pointer"
+                          >
+                            <FileSignature className="w-3 h-3 text-emerald-700" />
+                            <span>Contract</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentModalTarget("reply")}
+                            className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[11px] font-bold text-amber-800 flex items-center gap-1 cursor-pointer"
+                          >
+                            <CreditCard className="w-3 h-3 text-amber-700" />
+                            <span>Payment Link</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPackageModalTarget("reply")}
+                            className="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-bold text-indigo-800 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Package className="w-3 h-3 text-indigo-700" />
+                            <span>Package</span>
+                          </button>
+                        </div>
 
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setIsReplyOpen(false)}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleSendInlineReply}
-                              disabled={isSendingReply || !stripHtml(replyText)}
-                              className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                            >
-                              {isSendingReply ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5 text-emerald-400" />}
-                              <span>{isSendingReply ? "Sending..." : "Send Reply"}</span>
-                            </button>
-                          </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsReplyOpen(false);
+                              setReplyText("<p></p>");
+                              setReplyAttachments([]);
+                              setReplyForwardTo("");
+                              setReplyCc("");
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSendInlineReply}
+                            disabled={isSendingReply || !stripHtml(replyText)}
+                            className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition"
+                          >
+                            {isSendingReply ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                            <span>{isSendingReply ? "Sending..." : "Send Reply"}</span>
+                          </button>
                         </div>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               </>
             )}
-          </div>
+          </main>
         </div>
       )}
 
@@ -2222,10 +2366,12 @@ export default function EmailsPage() {
                 isComposeMaximized ? "w-full h-full" : "w-[94vw] max-w-4xl h-[88vh]"
               }`}
             >
-              <div className="px-5 py-3 bg-slate-900 text-white flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
-                  <Mail className="w-4 h-4 text-emerald-400" />
-                  <span className="text-xs font-bold">
+              <div className="px-5 py-3.5 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center">
+                    <Mail className="w-3.5 h-3.5" />
+                  </div>
+                  <span className="text-sm font-bold text-slate-900">
                     {composeLeadId ? `Email Lead — ${composeRecipientName || composeTo}` : "Compose New Email"}
                   </span>
                 </div>
@@ -2233,14 +2379,14 @@ export default function EmailsPage() {
                   <button
                     type="button"
                     onClick={() => setIsComposeMaximized(!isComposeMaximized)}
-                    className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 cursor-pointer"
+                    className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer transition"
                   >
                     {isComposeMaximized ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
                   </button>
                   <button
                     type="button"
                     onClick={() => setIsComposeOpen(false)}
-                    className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 cursor-pointer"
+                    className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer transition"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -2488,14 +2634,14 @@ export default function EmailsPage() {
                     <button
                       type="submit"
                       disabled={isSendingCompose}
-                      className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
                     >
                       {isSendingCompose ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : composeScheduleMode ? (
-                        <Clock className="w-3.5 h-3.5 text-indigo-300" />
+                        <Clock className="w-3.5 h-3.5" />
                       ) : (
-                        <Send className="w-3.5 h-3.5 text-emerald-400" />
+                        <Send className="w-3.5 h-3.5" />
                       )}
                       <span>
                         {isSendingCompose
@@ -2670,7 +2816,7 @@ export default function EmailsPage() {
                         type="button"
                         disabled={isSavingTemplate}
                         onClick={handleSaveCurrentAsTemplate}
-                        className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold cursor-pointer disabled:opacity-50"
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50 transition"
                       >
                         {isSavingTemplate ? "Saving..." : "Save Template"}
                       </button>
@@ -2684,35 +2830,6 @@ export default function EmailsPage() {
       )}
 
       {/* CRM Modals */}
-      {followupModalLead && (
-        <LogFollowupModal
-          isOpen={Boolean(followupModalLead)}
-          onClose={() => setFollowupModalLead(null)}
-          lead={followupModalLead}
-          currentPersonaName={currentPersona}
-          onScheduleFollowup={handleScheduleFollowup}
-        />
-      )}
-
-      {interactionModalLead && (
-        <LogInteractionModal
-          isOpen={Boolean(interactionModalLead)}
-          onClose={() => setInteractionModalLead(null)}
-          lead={interactionModalLead}
-          currentPersonaName={currentPersona}
-          onSaved={loadLeadsFromApi}
-        />
-      )}
-
-      {timelineModalLead && (
-        <NegotiationTimelineModal
-          isOpen={Boolean(timelineModalLead)}
-          onClose={() => setTimelineModalLead(null)}
-          lead={timelineModalLead}
-          onOpenTranscript={() => setTranscriptModalLead(timelineModalLead)}
-        />
-      )}
-
       {transcriptModalLead && (
         <LeadTranscriptModal
           isOpen={Boolean(transcriptModalLead)}
@@ -2763,6 +2880,7 @@ export default function EmailsPage() {
             id: "",
             authorName: createLeadPrefill.name,
             email: createLeadPrefill.email,
+            brandId: resolvedActiveThreadBrandId,
             brandName: createLeadPrefill.brandName,
           } as any}
           onSaveLead={async (newLeadRecord) => {
@@ -2772,12 +2890,20 @@ export default function EmailsPage() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(newLeadRecord),
               });
-              if (res.ok) {
-                toast.success("Lead created in CRM");
+              const data = await safeParseResponseJson(res);
+              if (res.ok && data?.lead?.id) {
+                if (activeThread) {
+                  await fetch(`/api/emails/threads/${activeThread.id}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ leadId: data.lead.id }),
+                  }).catch(() => {});
+                }
+                toast.success("Lead created & linked in CRM");
                 setCreateLeadPrefill(null);
-                await loadLeadsFromApi();
+                await Promise.all([loadLeadsFromApi(), fetchThreads(true)]);
               } else {
-                toast.error(await extractApiErrorMessage(res, "Failed to create lead."));
+                toast.error(await extractApiErrorMessage(res, "Failed to create lead.", data));
               }
             } catch (err) {
               toast.error(getFriendlyErrorMessage(err, "Failed to create lead."));

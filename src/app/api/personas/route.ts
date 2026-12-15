@@ -308,14 +308,48 @@ export async function POST(req: NextRequest) {
         invalidateSessionUserCache(tenantId, previousOwnerId);
       }
       resolvedEmail = selectedMailbox.email;
-      resolvedSmtp = {
-        useCustomSmtp: selectedMailbox.useCustomSmtp,
-        smtpHost: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpHost : null,
-        smtpPort: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpPort : null,
-        smtpEncryption: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpEncryption || "starttls" : "starttls",
-        smtpUsername: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpUsername : null,
-        smtpPassword: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpPassword : null,
-      };
+      const hasInlineSmtpOverrides = typeof useCustomSmtp === "boolean";
+      if (hasInlineSmtpOverrides) {
+        const nextCustom = Boolean(useCustomSmtp);
+        const nextHost = nextCustom ? smtpHost?.trim() || selectedMailbox.smtpHost || null : null;
+        const nextPort = nextCustom ? (smtpPort ? Number(smtpPort) : selectedMailbox.smtpPort || 587) : null;
+        const nextEnc = nextCustom ? smtpEncryption || selectedMailbox.smtpEncryption || "starttls" : "starttls";
+        const nextUser = nextCustom ? smtpUsername?.trim() || selectedMailbox.smtpUsername || resolvedEmail : null;
+        const nextPass = !nextCustom
+          ? null
+          : smtpPassword && !/^•+$/.test(String(smtpPassword))
+          ? String(smtpPassword).trim()
+          : selectedMailbox.smtpPassword || null;
+
+        await prisma.brandMailbox.update({
+          where: { id: selectedMailbox.id },
+          data: {
+            useCustomSmtp: nextCustom,
+            smtpHost: nextHost,
+            smtpPort: nextPort,
+            smtpEncryption: nextEnc,
+            smtpUsername: nextUser,
+            smtpPassword: nextPass,
+          },
+        });
+        resolvedSmtp = {
+          useCustomSmtp: nextCustom,
+          smtpHost: nextHost,
+          smtpPort: nextPort,
+          smtpEncryption: nextEnc,
+          smtpUsername: nextUser,
+          smtpPassword: nextPass,
+        };
+      } else {
+        resolvedSmtp = {
+          useCustomSmtp: selectedMailbox.useCustomSmtp,
+          smtpHost: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpHost : null,
+          smtpPort: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpPort : null,
+          smtpEncryption: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpEncryption || "starttls" : "starttls",
+          smtpUsername: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpUsername : null,
+          smtpPassword: selectedMailbox.useCustomSmtp ? selectedMailbox.smtpPassword : null,
+        };
+      }
     } else if (resolvedEmail) {
       if (typeof useCustomSmtp === "boolean") {
         resolvedSmtp.useCustomSmtp = useCustomSmtp;

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { testSmtpConfiguration } from "@/lib/email";
+import { verifyImapConfiguration } from "@/lib/imapSync";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
 import { sanitizeErrorText } from "@/lib/errorMessages";
@@ -86,9 +87,42 @@ export async function POST(request: NextRequest) {
       brandName: brandName || "Publishing Desk",
     });
 
+    const imapResult = await verifyImapConfiguration({
+      smtpHost: host,
+      username: username || fromEmail || undefined,
+      password: resolvedPassword || undefined,
+    });
+    const combinedDiagnostics = [
+      ...result.diagnostics,
+      imapResult.skippedReason
+        ? {
+            step: "Inbound IMAP Sync",
+            status: "info" as const,
+            message: imapResult.skippedReason,
+            timestamp: new Date().toLocaleTimeString(),
+          }
+        : imapResult.success
+        ? {
+            step: "Inbound IMAP Sync",
+            status: "success" as const,
+            message: `Connected to ${imapResult.host}:${imapResult.port} (${imapResult.messageCount ?? 0} messages in INBOX). 2-way inbox sync is active.`,
+            timestamp: new Date().toLocaleTimeString(),
+          }
+        : {
+            step: "Inbound IMAP Sync",
+            status: "warning" as const,
+            message: `IMAP check warning: ${sanitizeErrorText(
+              imapResult.error || "Unable to connect to IMAP.",
+              "IMAP check could not connect (outbound SMTP may still work)."
+            )}`,
+            timestamp: new Date().toLocaleTimeString(),
+          },
+    ];
+
     return NextResponse.json({
       success: result.success,
-      diagnostics: result.diagnostics,
+      diagnostics: combinedDiagnostics,
+      imapVerified: imapResult.success && !imapResult.skippedReason,
       error: result.error ? sanitizeErrorText(result.error, "SMTP connection test failed. Please check host, port, and credentials.") : undefined,
       latencyMs: result.latencyMs,
       messageId: result.messageId,

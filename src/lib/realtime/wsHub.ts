@@ -54,6 +54,10 @@ export class RealtimeWsHub {
 
     if (fullMeta.role === "visitor" && fullMeta.visitorId) {
       this.setVisitorPresence(fullMeta.visitorId, { isOnline: true, isTabFocused: true }, tenantId);
+      const visId = fullMeta.visitorId;
+      void import("@/lib/chatSummarizer")
+        .then((m) => m.cancelPendingVisitorLeaveSummary(visId, tenantId))
+        .catch(() => {});
     }
 
     return fullMeta;
@@ -113,6 +117,10 @@ export class RealtimeWsHub {
       }
       if (!hasOther) {
         this.setVisitorPresence(meta.visitorId, { isOnline: false, isTabFocused: false }, targetTenant);
+        const visId = meta.visitorId;
+        void import("@/lib/chatSummarizer")
+          .then((m) => m.scheduleVisitorLeaveSummary(visId, targetTenant))
+          .catch(() => {});
       }
     }
 

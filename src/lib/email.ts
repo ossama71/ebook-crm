@@ -1,6 +1,7 @@
 import nodemailer from "nodemailer";
 import { prisma } from "@/lib/prisma";
 import { getCurrentTenantId } from "@/lib/tenantContext";
+import { signTrackingParams } from "@/lib/trackingSignature";
 
 export interface SmtpDiagnosticStep {
   step: string;
@@ -222,8 +223,10 @@ export async function testSmtpConfiguration(params: {
         `Dispatching test verification email to '${params.testRecipient}'...`
       );
 
-      const brand = params.brandName || "OmniPublishing CRM";
-      const fromSender = `"${params.fromName || brand}" <${params.fromEmail}>`;
+      const brand = params.brandName || "PublishFlow";
+      const safeFromName = String(params.fromName || brand).replace(/[\r\n]+/g, " ").replace(/"/g, "'").trim();
+      const safeFromEmail = String(params.fromEmail || "").replace(/[\r\n]+/g, " ").trim();
+      const fromSender = `"${safeFromName}" <${safeFromEmail}>`;
 
       const info = await transporter.sendMail({
         from: fromSender,
@@ -448,15 +451,46 @@ export async function sendEmail(options: SendEmailOptions): Promise<{
   );
 
   let finalHtml = options.html;
-  if (settings.enableOpenTracking && options.trackingMessageId) {
-    const activeTenant = getCurrentTenantId() || "omni-tenant-01";
-    const appBase = (
-      options.appBaseUrl ||
-      process.env.NEXT_PUBLIC_APP_URL ||
-      ""
-    ).replace(/\/+$/, "");
-    if (appBase) {
-      const trackingPixel = `<img src="${appBase}/api/emails/track?mid=${encodeURIComponent(options.trackingMessageId)}&tenant=${encodeURIComponent(activeTenant)}&cb=${Date.now()}" width="1" height="1" style="display:none;" alt="" />`;
+  const activeTenant = getCurrentTenantId() || "omni-tenant-01";
+  const appBase = (
+    options.appBaseUrl ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    ""
+  ).replace(/\/+$/, "");
+
+  if (settings.signatureHtml && settings.signatureHtml.trim() && !finalHtml.includes(settings.signatureHtml.trim())) {
+    finalHtml = `${finalHtml}<div style="margin-top:16px;">${settings.signatureHtml}</div>`;
+  }
+
+  if (settings.enableClickTracking && options.trackingMessageId && appBase) {
+    finalHtml = finalHtml.replace(
+      /(<a\b[^>]*?\bhref\s*=\s*)(["'])([^"']+)\2/gi,
+      (full, prefix, q, hrefVal) => {
+        const cleanHref = String(hrefVal || "").trim();
+        if (
+          !/^https?:\/\//i.test(cleanHref) ||
+          cleanHref.includes("/api/emails/track") ||
+          cleanHref.includes("/api/campaigns/track/")
+        ) {
+          return full;
+        }
+        const sig = signTrackingParams(["1on1-click", options.trackingMessageId, activeTenant, cleanHref]);
+        const tracked = `${appBase}/api/emails/track?action=click&mid=${encodeURIComponent(
+          options.trackingMessageId!
+        )}&tenant=${encodeURIComponent(activeTenant)}&url=${encodeURIComponent(cleanHref)}&sig=${sig}`;
+        return `${prefix}${q}${tracked}${q}`;
+      }
+    );
+  }
+
+  if (settings.enableOpenTracking && options.trackingMessageId && appBase) {
+    const openSig = signTrackingParams(["1on1-open", options.trackingMessageId, activeTenant]);
+    const trackingPixel = `<img src="${appBase}/api/emails/track?mid=${encodeURIComponent(
+      options.trackingMessageId
+    )}&tenant=${encodeURIComponent(activeTenant)}&sig=${openSig}&cb=${Date.now()}" width="1" height="1" style="display:none;" alt="" />`;
+    if (/<\/body>/i.test(finalHtml)) {
+      finalHtml = finalHtml.replace(/<\/body>/i, `${trackingPixel}</body>`);
+    } else {
       finalHtml = finalHtml + trackingPixel;
     }
   }
@@ -494,7 +528,17 @@ export async function sendEmail(options: SendEmailOptions): Promise<{
           sentAt: { gte: oneHourAgo },
         },
       })
-      .catch(() => 0);
+      .catch(() => -1);
+    if (sentLastHour < 0) {
+      return {
+        success: false,
+        messageId: "",
+        mode: "failed",
+        resolvedFromEmail: fromEmail,
+        resolvedFromName: fromName,
+        error: "Unable to verify hourly email rate limit cleanly; please retry.",
+      };
+    }
     if (sentLastHour >= settings.maxEmailsPerHour) {
       return {
         success: false,
@@ -518,19 +562,20 @@ export async function sendEmail(options: SendEmailOptions): Promise<{
 
     const mailPayload: any = {
       from: `"${fromName}" <${fromEmail}>`,
-      to: options.to,
-      cc: options.cc || undefined,
-      bcc: options.bcc || undefined,
+      to: sanitizeHeader(String(options.to || "")),
+      cc: options.cc ? sanitizeHeader(String(options.cc)) : undefined,
+      bcc: options.bcc ? sanitizeHeader(String(options.bcc)) : undefined,
       replyTo,
-      subject: options.subject,
+      subject: sanitizeHeader(String(options.subject || "")),
       html: finalHtml,
       text: options.text || options.subject,
       attachments: options.attachments,
     };
 
     if (options.inReplyTo) {
-      mailPayload.inReplyTo = options.inReplyTo;
-      mailPayload.references = options.inReplyTo;
+      const cleanReplyTo = sanitizeHeader(String(options.inReplyTo));
+      mailPayload.inReplyTo = cleanReplyTo;
+      mailPayload.references = cleanReplyTo;
     }
 
     const info = await transporter.sendMail(mailPayload);

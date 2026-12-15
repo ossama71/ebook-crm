@@ -125,12 +125,15 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
-    await syncAllPendingEmailInteractions();
-
     const { searchParams } = new URL(request.url);
+    const countsOnly = searchParams.get("countsOnly") === "1";
     const folder = searchParams.get("folder") || "inbox";
     const brand = searchParams.get("brand") || "all";
     const query = searchParams.get("q") || "";
+
+    if (!countsOnly) {
+      await syncAllPendingEmailInteractions();
+    }
 
     // Role-based brand & lead visibility scope (Owner sees all; Sales Lead sees assigned brands; Reps see their own leads + unlinked brand threads)
     let accessScope: any = undefined;
@@ -242,21 +245,26 @@ export async function GET(request: NextRequest) {
           { authorEmail: { contains: query } },
           { subject: { contains: query } },
           { snippet: { contains: query } },
+          { messages: { some: { bodyHtml: { contains: query } } } },
+          { messages: { some: { subject: { contains: query } } } },
         ],
       });
     }
 
     const where = andClauses.length > 0 ? { AND: andClauses } : {};
 
-    const threads = await prisma.emailThread.findMany({
-      where,
-      include: {
-        messages: {
-          orderBy: { sentAt: "asc" },
-        },
-      },
-      orderBy: { lastMessageAt: "desc" },
-    });
+    const threads = countsOnly
+      ? []
+      : await prisma.emailThread.findMany({
+          where,
+          include: {
+            messages: {
+              orderBy: { sentAt: "asc" },
+            },
+          },
+          orderBy: { lastMessageAt: "desc" },
+          take: 150,
+        });
 
     const scopeWhere = accessScope ? accessScope : {};
 

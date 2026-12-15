@@ -203,6 +203,9 @@ export async function POST(
             .replace(/>/g, "&gt;")
             .replace(/\n/g, "<br/>")}</div>`;
 
+      const clientMessageKey = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const appBaseUrl = (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "").replace(/\/+$/, "");
+
       const dispatchRes = await sendEmail({
         to: targetEmail,
         recipientName: effectiveRecipientName,
@@ -214,6 +217,8 @@ export async function POST(
         brandId: effectiveBrandId,
         brandName: effectiveBrandName,
         senderUserId: sessionUser.id,
+        trackingMessageId: clientMessageKey,
+        appBaseUrl,
         attachments: [
           {
             filename: generated.fileName,
@@ -266,6 +271,7 @@ export async function POST(
 
       await prisma.emailMessage.create({
         data: {
+          id: clientMessageKey,
           threadId: thread.id,
           senderType: "closer",
           senderName: effectiveRepPseudonym,

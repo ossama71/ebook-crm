@@ -17,10 +17,6 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { threadIds, action, folder } = body;
 
-    if (!Array.isArray(threadIds) || threadIds.length === 0) {
-      return NextResponse.json({ success: false, error: "threadIds array is required" }, { status: 400 });
-    }
-
     const allowedActions = new Set([
       "mark_read",
       "mark_unread",
@@ -29,9 +25,30 @@ export async function POST(request: NextRequest) {
       "move_folder",
       "delete",
       "permanent_delete",
+      "empty_trash",
     ]);
     if (!allowedActions.has(String(action))) {
       return NextResponse.json({ success: false, error: "Invalid batch action" }, { status: 400 });
+    }
+
+    if (action === "empty_trash") {
+      if (sessionUser.role !== "owner") {
+        return NextResponse.json(
+          { success: false, error: "Only the Company Owner can empty Trash." },
+          { status: 403 }
+        );
+      }
+      const deleted = await prisma.emailThread.deleteMany({
+        where: { folder: "trash" },
+      });
+      return NextResponse.json({ success: true, count: deleted.count });
+    }
+
+    if (!Array.isArray(threadIds) || threadIds.length === 0) {
+      return NextResponse.json({ success: false, error: "threadIds array is required" }, { status: 400 });
+    }
+    if (threadIds.length > 500) {
+      return NextResponse.json({ success: false, error: "Batch size limited to 500 threads at a time" }, { status: 400 });
     }
 
     const allowedFolders = new Set(["inbox", "sent", "drafts", "scheduled", "archive", "trash", "junk"]);
@@ -96,9 +113,10 @@ export async function POST(request: NextRequest) {
         data: { folder: "trash" },
       });
     } else if (action === "permanent_delete") {
-      await prisma.emailThread.deleteMany({
+      const deleted = await prisma.emailThread.deleteMany({
         where: { id: { in: authorizedIds }, folder: "trash" },
       });
+      return NextResponse.json({ success: true, count: deleted.count });
     }
 
     return NextResponse.json({ success: true, count: authorizedIds.length });

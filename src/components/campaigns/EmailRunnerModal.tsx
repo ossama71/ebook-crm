@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { Portal } from "@/components/common/Portal";
 import TipTapEmailEditor from "@/components/emails/TipTapEmailEditor";
 import { extractApiErrorMessage, getFriendlyErrorMessage, safeParseResponseJson } from "@/lib/clientError";
+import { sanitizeEmailHtml, stripHtmlToText } from "@/lib/emailHtml";
 import { NegotiationLead, OutreachCampaignItem } from "@/types/radar";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -15,6 +16,7 @@ import {
   X,
   Send,
   CheckCircle2,
+  AlertCircle,
   Eye,
   FlaskConical,
   Loader2,
@@ -27,6 +29,11 @@ import {
   FileText,
   UserCheck,
 } from "lucide-react";
+
+function resolveSpintaxPreview(text: string): string {
+  if (!text) return "";
+  return text.replace(/\{([^{}]+)\|([^{}]+)\}/g, (match, first) => first);
+}
 
 interface EmailRunnerModalProps {
   isOpen: boolean;
@@ -60,9 +67,10 @@ export function EmailRunnerModal({
   const [reviewIndex, setReviewIndex] = useState<number>(0);
   const [testEmailAddr, setTestEmailAddr] = useState("");
   const [isSendingTest, setIsSendingTest] = useState(false);
-  const [testNotice, setTestNotice] = useState<string | null>(null);
+  const [testNotice, setTestNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [feed, setFeed] = useState<Array<{ email: string; name: string; status: string }>>([]);
+  const [sentLeadIds, setSentLeadIds] = useState<Record<string, boolean>>({});
 
   // AI Personalized Review Queue State
   const [aiBrief, setAiBrief] = useState("");
@@ -84,6 +92,7 @@ export function EmailRunnerModal({
     setTestNotice(null);
     setIsSending(false);
     setFeed([]);
+    setSentLeadIds({});
     setReviewIndex(0);
     setAiBrief(typeof campaign.config?.aiPurpose === "string" ? campaign.config.aiPurpose : "");
     setAiDraftsByLeadId({});
@@ -116,7 +125,7 @@ export function EmailRunnerModal({
 
   if (!isOpen || !campaign) return null;
 
-  const activeLead = eligibleLeads[reviewIndex] || eligibleLeads[0] || leads[0] || null;
+  const activeLead = eligibleLeads[reviewIndex] || eligibleLeads[0] || null;
   const resolvedApproachingBrand = approachingBrandId
     ? brands.find((b) => b.id === approachingBrandId) || null
     : null;
@@ -176,6 +185,7 @@ export function EmailRunnerModal({
     if (eligibleLeads.length === 0 || isGeneratingBatch) return;
     setIsGeneratingBatch(true);
     setFeed([]);
+    setTestNotice(null);
     setReviewIndex(0);
     const nextMap: Record<string, ReviewedAiDraft> = {};
 
@@ -199,7 +209,8 @@ export function EmailRunnerModal({
             bodyHtml: `<p>Hi ${l.authorName.split(" ")[0] || "there"},</p><p>${aiBrief.trim() || "Wanted to follow up on your book project."}</p>`,
             points: [],
             signalsCount: 0,
-            error: getFriendlyErrorMessage(err, "Fallback draft used"),
+            excluded: true,
+            error: getFriendlyErrorMessage(err, "AI generation failed (auto-skipped)"),
           };
         }
         setAiDraftsByLeadId({ ...nextMap });
@@ -215,10 +226,13 @@ export function EmailRunnerModal({
       const fresh = await generateDraftForSingleLead(lead);
       setAiDraftsByLeadId((prev) => ({
         ...prev,
-        [lead.id]: { ...fresh, excluded: prev[lead.id]?.excluded },
+        [lead.id]: { ...fresh, excluded: false },
       }));
     } catch (err) {
-      setTestNotice(getFriendlyErrorMessage(err, "Failed regenerating AI draft."));
+      setTestNotice({
+        text: getFriendlyErrorMessage(err, "Failed regenerating AI draft."),
+        isError: true,
+      });
     } finally {
       setRegeneratingLeadId(null);
     }
@@ -229,17 +243,24 @@ export function EmailRunnerModal({
   const allGenerated = eligibleLeads.length > 0 && generatedCount === eligibleLeads.length;
   const approvedDraftList = eligibleLeads
     .map((l) => aiDraftsByLeadId[l.id])
-    .filter((d): d is ReviewedAiDraft => Boolean(d) && !d.excluded);
+    .filter(
+      (d): d is ReviewedAiDraft =>
+        Boolean(d) && !d.excluded && stripHtmlToText(d.bodyHtml || "").trim().length > 0
+    );
 
   const sendBatchNow = async () => {
     if (eligibleLeads.length === 0) return;
 
     if (isAiCampaign && approvedDraftList.length === 0) {
-      setTestNotice("Generate AI drafts and ensure at least one lead is not skipped before sending.");
+      setTestNotice({
+        text: "Generate AI drafts and ensure at least one non-empty draft is ready before sending.",
+        isError: true,
+      });
       return;
     }
 
     setIsSending(true);
+    setTestNotice(null);
     try {
       const payload = isAiCampaign
         ? {
@@ -266,22 +287,32 @@ export function EmailRunnerModal({
       });
       const data = await safeParseResponseJson(res);
       if (res.ok && data?.success) {
-        setFeed(
-          (data.results || []).map((r: any) => {
-            const matched = leads.find((l) => l.id === r.leadId);
-            return {
-              email: r.to || matched?.emailAddress || r.leadId,
-              name: matched?.authorName || r.to || r.leadId,
-              status: r.status === "sent" ? "Sent" : r.reason || r.status,
-            };
-          })
-        );
+        const nextSentMap: Record<string, boolean> = {};
+        const nextFeed = (data.results || []).map((r: any) => {
+          const matched = leads.find((l) => l.id === r.leadId);
+          if (r.status === "sent" && r.leadId) {
+            nextSentMap[r.leadId] = true;
+          }
+          return {
+            email: r.to || matched?.emailAddress || r.leadId,
+            name: matched?.authorName || r.to || r.leadId,
+            status: r.status === "sent" ? "Sent" : r.reason || r.status,
+          };
+        });
+        setSentLeadIds((prev) => ({ ...prev, ...nextSentMap }));
+        setFeed(nextFeed);
         await onExecuted();
       } else {
-        setTestNotice(await extractApiErrorMessage(res, "Campaign email dispatch failed.", data));
+        setTestNotice({
+          text: await extractApiErrorMessage(res, "Campaign email dispatch failed.", data),
+          isError: true,
+        });
       }
     } catch (err) {
-      setTestNotice(getFriendlyErrorMessage(err, "Unable to dispatch campaign emails."));
+      setTestNotice({
+        text: getFriendlyErrorMessage(err, "Unable to dispatch campaign emails."),
+        isError: true,
+      });
     } finally {
       setIsSending(false);
     }
@@ -306,13 +337,18 @@ export function EmailRunnerModal({
         }),
       });
       const data = await safeParseResponseJson(res);
-      setTestNotice(
-        res.ok && data?.success
-          ? `Test email dispatched to ${testEmailAddr.trim()} (${data.mode})`
-          : await extractApiErrorMessage(res, "Failed sending test email.", data)
-      );
+      setTestNotice({
+        text:
+          res.ok && data?.success
+            ? `Test email dispatched to ${testEmailAddr.trim()} (${data.mode})`
+            : await extractApiErrorMessage(res, "Failed sending test email.", data),
+        isError: !(res.ok && data?.success),
+      });
     } catch (err) {
-      setTestNotice(getFriendlyErrorMessage(err, "Unable to send test email right now."));
+      setTestNotice({
+        text: getFriendlyErrorMessage(err, "Unable to send test email right now."),
+        isError: true,
+      });
     } finally {
       setIsSendingTest(false);
     }
@@ -323,25 +359,25 @@ export function EmailRunnerModal({
       <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 backdrop-blur-xs animate-in fade-in">
         <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full flex flex-col text-left animate-in zoom-in-95 max-h-[92vh] overflow-hidden">
           {/* Header */}
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between shrink-0">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-white text-slate-900 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
                 {isAiCampaign ? <Sparkles className="w-4 h-4" /> : <Mail className="w-4 h-4" />}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm font-bold truncate">{campaign.name}</h3>
+                  <h3 className="text-sm font-bold text-slate-900 truncate">{campaign.name}</h3>
                   <span
                     className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                       isAiCampaign
-                        ? "bg-indigo-500/25 border-indigo-400/40 text-indigo-200"
-                        : "bg-slate-700 border-slate-600 text-slate-200"
+                        ? "bg-indigo-50 border-indigo-200 text-indigo-700"
+                        : "bg-slate-100 border-slate-200 text-slate-700"
                     }`}
                   >
                     {isAiCampaign ? "AI Personalization Queue" : "Template Broadcast"}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-300 mt-0.5">
+                <p className="text-[11px] text-slate-500 mt-0.5">
                   {evaluated.eligible.length} Eligible &bull; {evaluated.skipped.length} Skipped &bull; Approaching:{" "}
                   {resolvedApproachingBrand?.name || "Lead's Assigned Brand"}
                 </p>
@@ -350,7 +386,7 @@ export function EmailRunnerModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -398,8 +434,19 @@ export function EmailRunnerModal({
             </div>
 
             {testNotice && (
-              <div className="p-2.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-semibold">
-                {testNotice}
+              <div
+                className={`p-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-2 ${
+                  testNotice.isError
+                    ? "bg-rose-50 border-rose-200 text-rose-800"
+                    : "bg-indigo-50 border-indigo-200 text-indigo-900"
+                }`}
+              >
+                {testNotice.isError ? (
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                )}
+                <span>{testNotice.text}</span>
               </div>
             )}
 
@@ -467,6 +514,23 @@ export function EmailRunnerModal({
                   )}
                 </div>
 
+                {/* Empty Eligible Pool Guard */}
+                {!activeLead && (
+                  <div className="p-6 rounded-xl border border-amber-200 bg-amber-50/70 text-center space-y-1.5">
+                    <p className="text-xs font-bold text-amber-900">
+                      No eligible leads in this queue right now
+                    </p>
+                    <p className="text-[11px] text-amber-800">
+                      {evaluated.skipped.length > 0
+                        ? `All ${evaluated.skipped.length} lead(s) were skipped (${evaluated.skipped
+                            .slice(0, 2)
+                            .map((s) => `${s.lead.authorName}: ${s.skipReason}`)
+                            .join(", ")}). You can still send a test email above.`
+                        : "Add leads with valid email addresses to this campaign category first."}
+                    </p>
+                  </div>
+                )}
+
                 {/* Step-by-Step Review Carousel (Prev / Next) */}
                 {activeLead && (
                   <div className="rounded-xl bg-white border border-slate-200 overflow-hidden shadow-2xs">
@@ -490,7 +554,15 @@ export function EmailRunnerModal({
                         >
                           {eligibleLeads.map((l, idx) => {
                             const d = aiDraftsByLeadId[l.id];
-                            const mark = !d ? "Pending" : d.excluded ? "Skipped" : "Ready";
+                            const mark = sentLeadIds[l.id]
+                              ? "Sent"
+                              : !d
+                              ? "Pending"
+                              : d.error
+                              ? "Error"
+                              : d.excluded
+                              ? "Skipped"
+                              : "Ready";
                             return (
                               <option key={l.id} value={idx}>
                                 {idx + 1} of {eligibleLeads.length}: {l.authorName} ({mark})
@@ -555,7 +627,7 @@ export function EmailRunnerModal({
 
                     {/* Lead Context Strip */}
                     <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center gap-1.5 text-[10px]">
-                      <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">
                         To: {activeLead.authorName} &lt;{activeLead.emailAddress}&gt;
                       </span>
                       <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
@@ -670,100 +742,117 @@ export function EmailRunnerModal({
                   </div>
                 )}
               </>
+            ) : !activeLead ? (
+              <div className="p-6 rounded-xl border border-amber-200 bg-amber-50/70 text-center space-y-1.5">
+                <p className="text-xs font-bold text-amber-900">
+                  No eligible leads in this template queue
+                </p>
+                <p className="text-[11px] text-amber-800">
+                  {evaluated.skipped.length > 0
+                    ? `All ${evaluated.skipped.length} lead(s) were skipped (${evaluated.skipped
+                        .slice(0, 2)
+                        .map((s) => `${s.lead.authorName}: ${s.skipReason}`)
+                        .join(", ")}). You can still send a test email above.`
+                    : "Add leads with valid email addresses to this campaign category first."}
+                </p>
+              </div>
             ) : (
               /* ==================== TEMPLATE BROADCAST MODE ==================== */
-              activeLead && (
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <FileText className="w-3.5 h-3.5 text-slate-600" />
-                      <span className="font-bold text-slate-900">Template Merge Preview:</span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={reviewIndex <= 0}
-                          onClick={() => setReviewIndex((i) => Math.max(0, i - 1))}
-                          className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                        >
-                          <ChevronLeft className="w-3.5 h-3.5" />
-                        </button>
-                        <select
-                          value={reviewIndex}
-                          onChange={(e) => setReviewIndex(Number(e.target.value))}
-                          className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold"
-                        >
-                          {eligibleLeads.map((l, idx) => (
-                            <option key={l.id} value={idx}>
-                              {idx + 1} / {eligibleLeads.length}: {l.authorName} ({l.emailAddress || "no email"})
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={reviewIndex >= eligibleLeads.length - 1}
-                          onClick={() =>
-                            setReviewIndex((i) => Math.min(eligibleLeads.length - 1, i + 1))
-                          }
-                          className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                        >
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+              <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-3.5 h-3.5 text-slate-600" />
+                    <span className="font-bold text-slate-900">Template Merge Preview:</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={reviewIndex <= 0}
+                        onClick={() => setReviewIndex((i) => Math.max(0, i - 1))}
+                        className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <select
+                        value={reviewIndex}
+                        onChange={(e) => setReviewIndex(Number(e.target.value))}
+                        className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold"
+                      >
+                        {eligibleLeads.map((l, idx) => (
+                          <option key={l.id} value={idx}>
+                            {idx + 1} / {eligibleLeads.length}: {l.authorName} ({l.emailAddress || "no email"})
+                            {sentLeadIds[l.id] ? " — Sent" : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={reviewIndex >= eligibleLeads.length - 1}
+                        onClick={() =>
+                          setReviewIndex((i) => Math.min(eligibleLeads.length - 1, i + 1))
+                        }
+                        className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-
-                    <span className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
-                      <Eye className="w-3 h-3" />
-                      Showing rendered placeholders
-                    </span>
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5 text-[10px]">
-                    <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
-                      From: {effectiveBrandName}
-                    </span>
-                    {activeLead.books?.[0]?.title && (
-                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
-                        Book: {activeLead.books[0].title}
-                      </span>
-                    )}
-                    <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
-                      {activeLead.dealValue ? `$${Number(activeLead.dealValue).toLocaleString()}` : "$0"}
-                    </span>
-                  </div>
+                  <span className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
+                    <Eye className="w-3 h-3" />
+                    Showing rendered placeholders
+                  </span>
+                </div>
 
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                    <div className="text-xs font-extrabold text-slate-900">
-                      Subject:{" "}
-                      {renderCampaignTextTokens(cfg.subject || "", activeLead, previewPersonaName, {
+                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                  <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">
+                    From: {effectiveBrandName}
+                  </span>
+                  {activeLead.books?.[0]?.title && (
+                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                      Book: {activeLead.books[0].title}
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+                    {activeLead.dealValue ? `$${Number(activeLead.dealValue).toLocaleString()}` : "$0"}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="text-xs font-extrabold text-slate-900">
+                    Subject:{" "}
+                    {resolveSpintaxPreview(
+                      renderCampaignTextTokens(cfg.subject || "", activeLead, previewPersonaName, {
                         brandName: effectiveBrandName,
                         closerDid: previewCloserDid,
-                      })}
-                    </div>
-                    {(() => {
-                      const rendered = renderCampaignTextTokens(
+                      })
+                    )}
+                  </div>
+                  {(() => {
+                    const rendered = resolveSpintaxPreview(
+                      renderCampaignTextTokens(
                         cfg.body || "",
                         activeLead,
                         previewPersonaName,
                         { brandName: effectiveBrandName, closerDid: previewCloserDid }
-                      );
-                      const isHtml = /<[a-z][\s\S]*>/i.test(rendered);
-                      if (isHtml) {
-                        return (
-                          <div
-                            className="text-[11px] text-slate-700 leading-relaxed pt-1 border-t border-slate-200 prose prose-xs max-w-none [&_p]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4"
-                            dangerouslySetInnerHTML={{ __html: rendered }}
-                          />
-                        );
-                      }
+                      )
+                    );
+                    const isHtml = /<[a-z][\s\S]*>/i.test(rendered);
+                    if (isHtml) {
                       return (
-                        <div className="text-[11px] text-slate-700 whitespace-pre-wrap leading-relaxed pt-1 border-t border-slate-200">
-                          {rendered}
-                        </div>
+                        <div
+                          className="crm-email-html overflow-x-auto break-words text-[11px] text-slate-700 leading-relaxed pt-1 border-t border-slate-200 prose prose-xs max-w-none [&_p]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4"
+                          dangerouslySetInnerHTML={{ __html: sanitizeEmailHtml(rendered) }}
+                        />
                       );
-                    })()}
-                  </div>
+                    }
+                    return (
+                      <div className="text-[11px] text-slate-700 whitespace-pre-wrap break-words leading-relaxed pt-1 border-t border-slate-200">
+                        {rendered}
+                      </div>
+                    );
+                  })()}
                 </div>
-              )
+              </div>
             )}
 
             {/* Attachments Preview */}
@@ -778,6 +867,13 @@ export function EmailRunnerModal({
                     {att.name} ({att.size || "File"})
                   </span>
                 ))}
+              </div>
+            )}
+
+            {testNotice?.isError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold flex items-center gap-2">
+                <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                <span>{testNotice.text}</span>
               </div>
             )}
 
@@ -816,12 +912,12 @@ export function EmailRunnerModal({
                     (isAiCampaign ? approvedDraftList.length === 0 : eligibleLeads.length === 0)
                   }
                   onClick={sendBatchNow}
-                  className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
                   {isSending ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Send className="w-3.5 h-3.5 text-emerald-400" />
+                    <Send className="w-3.5 h-3.5 text-indigo-100" />
                   )}
                   <span>
                     {isSending

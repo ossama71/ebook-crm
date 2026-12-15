@@ -72,7 +72,7 @@ export function Sidebar() {
     isMainSidebarCollapsed: collapsed,
     setIsMainSidebarCollapsed: setCollapsed,
   } = useAuth();
-  const { totalNotificationCount, activeChatsCount, unreadAppNotificationsCount, todayFollowupsCount } = useRadarNotifications();
+  const { totalNotificationCount, activeChatsCount, unreadAppNotificationsCount, unreadEmailsCount, todayFollowupsCount } = useRadarNotifications();
   const { on } = useRealtime();
   const toast = useToast();
   const approvedCount = users.filter(u => u.approvalStatus === "approved").length;
@@ -118,6 +118,8 @@ export function Sidebar() {
       label: "Email",
       href: "/dashboard/emails",
       icon: Mail,
+      badge: unreadEmailsCount > 0 ? `${unreadEmailsCount} New` : undefined,
+      badgeColor: "bg-indigo-600 text-white",
       activeMatch: (path: string) => path.startsWith("/dashboard/emails"),
     },
     {
@@ -182,28 +184,28 @@ export function Sidebar() {
     switch (role) {
       case "owner":
         return (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
             <Crown className="w-2.5 h-2.5 text-amber-600" />
             Owner
           </span>
         );
       case "sales_lead":
         return (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
             <Shield className="w-2.5 h-2.5 text-sky-600" />
             Lead
           </span>
         );
       case "sales_rep":
         return (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
             <Zap className="w-2.5 h-2.5 text-indigo-600" />
             Rep
           </span>
         );
       case "marketer":
         return (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-purple-50 text-purple-800 border border-purple-200">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-50 text-purple-800 border border-purple-200">
             <Megaphone className="w-2.5 h-2.5 text-purple-600" />
             Marketer
           </span>
@@ -257,7 +259,7 @@ export function Sidebar() {
       </div>
 
       {/* 2. Middle Navigation Items - Responsive flex distribution without scrollbars */}
-      <nav className="py-[clamp(4px,0.9vh,10px)] px-2 flex-1 flex flex-col justify-between gap-[clamp(1px,0.35vh,4px)] min-h-0 overflow-hidden">
+      <nav className="pt-2 pb-[clamp(4px,0.9vh,10px)] px-2 flex-1 flex flex-col justify-between gap-[clamp(1px,0.35vh,4px)] min-h-0 overflow-hidden">
         {navItems
           .filter(item => (!mounted ? item.href !== "/dashboard/employees" : canAccessTab(item.href)))
           .map(item => {
@@ -272,9 +274,19 @@ export function Sidebar() {
                 e.preventDefault();
                 navigateToTab(item.href);
               }}
-              title={collapsed ? `${item.label}${item.href === "/dashboard/radar" && totalNotificationCount > 0 ? ` (${totalNotificationCount} new)` : ""}` : undefined}
-              className={`flex-1 min-h-0 max-h-[46px] flex items-center rounded-xl text-[clamp(11px,1.5vh,12px)] font-semibold transition-all group cursor-pointer ${
-                collapsed ? "justify-center px-1" : "px-3 gap-2.5"
+              title={
+                collapsed
+                  ? `${item.label}${
+                      item.href === "/dashboard/radar" && totalNotificationCount > 0
+                        ? ` (${totalNotificationCount} new)`
+                        : item.href === "/dashboard/emails" && unreadEmailsCount > 0
+                        ? ` (${unreadEmailsCount} new)`
+                        : ""
+                    }`
+                  : undefined
+              }
+              className={`w-full min-w-0 flex-1 min-h-0 max-h-[46px] flex items-center rounded-xl text-[clamp(11px,1.5vh,12px)] font-semibold transition-all group cursor-pointer ${
+                collapsed ? "justify-center px-1" : "px-2.5 gap-2"
               } ${
                 isActive
                   ? "bg-indigo-50/90 text-indigo-700 shadow-2xs border border-indigo-200/80 font-bold"
@@ -289,14 +301,19 @@ export function Sidebar() {
                     isActive ? "text-indigo-600" : "text-slate-500 group-hover:text-slate-800"
                   }`}
                 />
-                {item.href === "/dashboard/radar" && totalNotificationCount > 0 && (
+                {collapsed && item.href === "/dashboard/radar" && totalNotificationCount > 0 && (
                   <span className="absolute -top-1.5 -right-2 min-w-[15px] h-3.5 px-1 rounded-full bg-rose-500 text-white text-[9px] font-extrabold flex items-center justify-center shadow-xs ring-1 ring-white animate-pulse">
                     {totalNotificationCount > 9 ? "9+" : totalNotificationCount}
                   </span>
                 )}
-                {item.href === "/dashboard/notifications" && unreadAppNotificationsCount > 0 && (
+                {collapsed && item.href === "/dashboard/notifications" && unreadAppNotificationsCount > 0 && (
                   <span className="absolute -top-1.5 -right-2 min-w-[15px] h-3.5 px-1 rounded-full bg-rose-500 text-white text-[9px] font-extrabold flex items-center justify-center shadow-xs ring-1 ring-white animate-pulse">
                     {unreadAppNotificationsCount > 9 ? "9+" : unreadAppNotificationsCount}
+                  </span>
+                )}
+                {collapsed && item.href === "/dashboard/emails" && unreadEmailsCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2 min-w-[15px] h-3.5 px-1 rounded-full bg-indigo-600 text-white text-[9px] font-extrabold flex items-center justify-center shadow-xs ring-1 ring-white">
+                    {unreadEmailsCount > 9 ? "9+" : unreadEmailsCount}
                   </span>
                 )}
               </div>

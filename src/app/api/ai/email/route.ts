@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { canAccessBrand, canAccessLead } from "@/lib/accessControl";
+import { canAccessBrand, canAccessLead, getAllowedBrandIds } from "@/lib/accessControl";
 import { apiErrorResponse } from "@/lib/apiError";
 import {
   generateIndividualEmailWithAi,
@@ -155,6 +155,7 @@ export async function POST(request: NextRequest) {
     });
 
     if (mode === "campaign_template") {
+      const allowedBrands = await getAllowedBrandIds(sessionUser);
       const result = await generateCampaignEmailTemplateWithAi({
         purpose: String(purpose || ""),
         personalizationEnabled: Boolean(personalizationEnabled),
@@ -165,6 +166,7 @@ export async function POST(request: NextRequest) {
         categoryId: categoryId || null,
         categoryName: categoryName || null,
         brandId: attr.brandId,
+        allowedBrandIds: allowedBrands,
         brandName: attr.brandName || brandName || "Publishing Agency",
         existingSubject,
         existingDraftHtml,
@@ -185,16 +187,25 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
       }
     } else if (recipientEmail && sessionUser.role !== "owner") {
-      const emailMatchedLead = await prisma.lead
-        .findFirst({
-          where: {
-            emailAddress: String(recipientEmail).trim().toLowerCase(),
-            ...(attr.brandId ? { brandId: attr.brandId } : {}),
-          },
-          select: { id: true, brandId: true, closerId: true, pipelineStage: true },
-          orderBy: { updatedAt: "desc" },
-        })
-        .catch(() => null);
+      const cleanRecipEmail = String(recipientEmail).trim().toLowerCase();
+      const emailMatchedLead =
+        (await prisma.lead
+          .findFirst({
+            where: {
+              emailAddress: cleanRecipEmail,
+              ...(attr.brandId ? { brandId: attr.brandId } : {}),
+            },
+            select: { id: true, brandId: true, closerId: true, pipelineStage: true },
+            orderBy: { updatedAt: "desc" },
+          })
+          .catch(() => null)) ||
+        (await prisma.lead
+          .findFirst({
+            where: { emailAddress: cleanRecipEmail },
+            select: { id: true, brandId: true, closerId: true, pipelineStage: true },
+            orderBy: { updatedAt: "desc" },
+          })
+          .catch(() => null));
       if (emailMatchedLead && !(await canAccessLead(sessionUser, emailMatchedLead))) {
         return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
       }

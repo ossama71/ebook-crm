@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { apiErrorResponse } from "@/lib/apiError";
+import { getCurrentTenantId } from "@/lib/tenantContext";
+import { sanitizeEmailHtml } from "@/lib/emailHtml";
 
 const DEFAULT_TEMPLATES = [
   {
@@ -76,7 +78,7 @@ const DEFAULT_TEMPLATES = [
   },
 ];
 
-let seedingTemplatesPromise: Promise<void> | null = null;
+const seedingTemplatesByTenant = new Map<string, Promise<void>>();
 
 export async function GET() {
   try {
@@ -84,17 +86,16 @@ export async function GET() {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
-    if (sessionUser.role === "marketer") {
-      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
-    }
 
     let templates = await prisma.dbEmailTemplate.findMany({
       orderBy: { createdAt: "asc" },
     });
 
     if (templates.length === 0) {
-      if (!seedingTemplatesPromise) {
-        seedingTemplatesPromise = (async () => {
+      const tenantKey = getCurrentTenantId() || sessionUser.tenantId || "omni-tenant-01";
+      let seedPromise = seedingTemplatesByTenant.get(tenantKey);
+      if (!seedPromise) {
+        seedPromise = (async () => {
           const count = await prisma.dbEmailTemplate.count();
           if (count === 0) {
             for (const tpl of DEFAULT_TEMPLATES) {
@@ -102,10 +103,11 @@ export async function GET() {
             }
           }
         })().finally(() => {
-          seedingTemplatesPromise = null;
+          seedingTemplatesByTenant.delete(tenantKey);
         });
+        seedingTemplatesByTenant.set(tenantKey, seedPromise);
       }
-      await seedingTemplatesPromise;
+      await seedPromise;
       templates = await prisma.dbEmailTemplate.findMany({
         orderBy: { createdAt: "asc" },
       });
@@ -131,23 +133,45 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { category, title, description, subject, bodyHtml, defaultAttachmentsJson } = body;
+    const { category, title, description, subject, bodyHtml, defaultAttachmentsJson, brandId } = body;
 
-    if (!title?.trim() || !subject?.trim() || !bodyHtml?.trim()) {
+    if (
+      typeof title !== "string" ||
+      typeof subject !== "string" ||
+      typeof bodyHtml !== "string" ||
+      !title.trim() ||
+      !subject.trim() ||
+      !bodyHtml.trim()
+    ) {
       return NextResponse.json(
         { success: false, error: "Title, subject, and body are required" },
         { status: 400 }
       );
     }
 
+    let validatedAttachmentsJson: string | null = null;
+    if (typeof defaultAttachmentsJson === "string" && defaultAttachmentsJson.trim()) {
+      try {
+        const parsed = JSON.parse(defaultAttachmentsJson);
+        if (!Array.isArray(parsed)) throw new Error("Invalid attachments");
+        validatedAttachmentsJson = JSON.stringify(parsed);
+      } catch {
+        return NextResponse.json(
+          { success: false, error: "Invalid defaultAttachmentsJson array." },
+          { status: 400 }
+        );
+      }
+    }
+
     const tpl = await prisma.dbEmailTemplate.create({
       data: {
-        category: category?.trim() || "Custom",
+        brandId: typeof brandId === "string" && brandId.trim() ? brandId.trim() : null,
+        category: typeof category === "string" && category.trim() ? category.trim() : "Custom",
         title: title.trim(),
-        description: description || null,
+        description: typeof description === "string" && description.trim() ? description.trim() : null,
         subject: subject.trim(),
-        bodyHtml,
-        defaultAttachmentsJson: defaultAttachmentsJson || null,
+        bodyHtml: sanitizeEmailHtml(bodyHtml),
+        defaultAttachmentsJson: validatedAttachmentsJson,
         isSystem: false,
       },
     });
@@ -174,7 +198,7 @@ export async function PATCH(request: NextRequest) {
     const body = await request.json();
     const { id, category, title, description, subject, bodyHtml, defaultAttachmentsJson } = body;
 
-    if (!id) {
+    if (typeof id !== "string" || !id.trim()) {
       return NextResponse.json({ success: false, error: "Template id is required" }, { status: 400 });
     }
 
@@ -189,7 +213,14 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    if (!title?.trim() || !subject?.trim() || !bodyHtml?.trim()) {
+    if (
+      typeof title !== "string" ||
+      typeof subject !== "string" ||
+      typeof bodyHtml !== "string" ||
+      !title.trim() ||
+      !subject.trim() ||
+      !bodyHtml.trim()
+    ) {
       return NextResponse.json(
         { success: false, error: "Title, subject, and body are required" },
         { status: 400 }
@@ -199,11 +230,16 @@ export async function PATCH(request: NextRequest) {
     const updated = await prisma.dbEmailTemplate.update({
       where: { id },
       data: {
-        category: category?.trim() || existing.category,
+        category: typeof category === "string" && category.trim() ? category.trim() : existing.category,
         title: title.trim(),
-        description: description !== undefined ? description || null : existing.description,
+        description:
+          description !== undefined
+            ? typeof description === "string" && description.trim()
+              ? description.trim()
+              : null
+            : existing.description,
         subject: subject.trim(),
-        bodyHtml,
+        bodyHtml: sanitizeEmailHtml(bodyHtml),
         defaultAttachmentsJson:
           defaultAttachmentsJson !== undefined
             ? defaultAttachmentsJson || null
@@ -223,9 +259,9 @@ export async function DELETE(request: NextRequest) {
     if (!sessionUser) {
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
-    if (sessionUser.role !== "owner") {
+    if (sessionUser.role !== "owner" && sessionUser.role !== "sales_lead") {
       return NextResponse.json(
-        { success: false, error: "Only the Agency Owner can delete email templates." },
+        { success: false, error: "Only the Company Owner or Sales Team Lead can delete shared email templates." },
         { status: 403 }
       );
     }

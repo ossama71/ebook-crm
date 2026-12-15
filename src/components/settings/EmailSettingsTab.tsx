@@ -567,9 +567,9 @@ export function EmailSettingsTab() {
           type="button"
           onClick={handleSaveSettings}
           disabled={saving}
-          className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition flex items-center gap-2 cursor-pointer shrink-0"
+          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition flex items-center gap-2 cursor-pointer shrink-0"
         >
-          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin text-white" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
+          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin text-white" /> : <CheckCircle2 className="w-3.5 h-3.5 text-indigo-100" />}
           <span>{saving ? "Saving Changes..." : "Save Settings"}</span>
         </button>
       </div>
@@ -975,7 +975,7 @@ export function EmailSettingsTab() {
         </div>
 
         <p className="text-xs text-slate-600 leading-relaxed">
-          Configure your email MX provider (SendGrid Inbound Parse, Cloudflare Email Routing, or Mailgun) to post incoming replies to your tenant webhook endpoint with the <code className="px-1 py-0.5 rounded bg-slate-100 font-mono text-[11px]">x-webhook-secret</code> header.
+          <strong>Automatic 2-Way IMAP Sync:</strong> Connected mailboxes using Hostinger, Gmail, Microsoft 365, Zoho, or cPanel are automatically polled every 15 seconds for incoming replies and new emails (when outbound port 993 is open, such as localhost or Railway Pro). For send-only relays (SendGrid, Cloudflare Email Routing, Mailgun), point incoming MX webhooks to this endpoint with the <code className="px-1 py-0.5 rounded bg-slate-100 font-mono text-[11px]">x-webhook-secret</code> header.
         </p>
 
         <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
@@ -1028,21 +1028,24 @@ export function EmailSettingsTab() {
       {/* Brand SMTP Override Modal */}
       {editingBrandAccount && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-lg w-full p-5 space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-lg w-full flex flex-col max-h-[90vh] overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="px-5 pt-4 pb-2.5 border-b border-slate-100 flex items-center justify-between shrink-0">
               <h3 className="text-sm font-bold text-slate-900">
                 Configure {editingBrandAccount.brandName} Mail Identity
               </h3>
               <button
                 type="button"
-                onClick={() => setEditingBrandAccount(null)}
+                onClick={() => {
+                  setEditingBrandAccount(null);
+                  setBrandModalError(null);
+                }}
                 className="text-slate-400 hover:text-slate-600 text-lg cursor-pointer"
               >
                 &times;
               </button>
             </div>
 
-            <div className="space-y-3">
+            <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Brand Sender Name</label>
@@ -1186,14 +1189,14 @@ export function EmailSettingsTab() {
               />
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+            <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setEditingBrandAccount(null);
                   setBrandModalError(null);
                 }}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1201,7 +1204,7 @@ export function EmailSettingsTab() {
                 type="button"
                 disabled={saving}
                 onClick={handleSaveBrandAccount}
-                className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
+                className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
               >
                 {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>
@@ -1438,7 +1441,7 @@ export function EmailSettingsTab() {
                   type="button"
                   disabled={savingMailbox}
                   onClick={handleSaveMailbox}
-                  className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
+                  className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
                 >
                   {savingMailbox && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>

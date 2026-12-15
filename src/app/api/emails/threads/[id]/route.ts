@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canAccessEmailThread } from "@/lib/accessControl";
+import { canAccessEmailThread, canAccessLead } from "@/lib/accessControl";
+import { syncEmailMessagesToInteractionsForLead } from "@/lib/interactionLogger";
 import { apiErrorResponse } from "@/lib/apiError";
 
 export async function GET(
@@ -69,14 +70,46 @@ export async function PATCH(
       return NextResponse.json({ success: false, error: "Invalid email folder" }, { status: 400 });
     }
 
+    let linkedLeadForSync: {
+      id: string;
+      emailAddress: string;
+      brandId: string | null;
+      brandName: string;
+      closerId: string | null;
+      closerPersona: string;
+    } | null = null;
+    if (body.leadId !== undefined && body.leadId !== null && String(body.leadId).trim()) {
+      const targetLead = await prisma.lead.findUnique({
+        where: { id: String(body.leadId).trim() },
+        select: {
+          id: true,
+          emailAddress: true,
+          brandId: true,
+          brandName: true,
+          closerId: true,
+          closerPersona: true,
+          pipelineStage: true,
+        },
+      });
+      if (!targetLead || !(await canAccessLead(sessionUser, targetLead))) {
+        return NextResponse.json({ success: false, error: "Forbidden: Lead access denied" }, { status: 403 });
+      }
+      linkedLeadForSync = targetLead;
+    }
+
     const updated = await prisma.emailThread.update({
       where: { id },
       data: {
         folder: body.folder !== undefined ? String(body.folder) : undefined,
         unread: body.unread !== undefined ? Boolean(body.unread) : undefined,
         isFlagged: body.isFlagged !== undefined ? Boolean(body.isFlagged) : undefined,
+        ...(linkedLeadForSync ? { leadId: linkedLeadForSync.id } : {}),
       },
     });
+
+    if (linkedLeadForSync) {
+      await syncEmailMessagesToInteractionsForLead(linkedLeadForSync).catch(() => {});
+    }
 
     return NextResponse.json({ success: true, thread: updated });
   } catch (error) {

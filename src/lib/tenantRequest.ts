@@ -72,10 +72,10 @@ export async function withResolvedTenant<T>(
   }
 
   const tenant = await resolveTenantRecord(explicitId);
-  if (explicitId && !tenant) {
+  if (explicitId && explicitId !== DEFAULT_TENANT_ID && !tenant) {
     throw new TenantNotFoundError(`Workspace "${explicitId}" was not found.`);
   }
-  const tenantId = tenant?.id || getCurrentTenantId() || DEFAULT_TENANT_ID;
+  const tenantId = tenant?.id || (explicitId === DEFAULT_TENANT_ID ? DEFAULT_TENANT_ID : getCurrentTenantId() || DEFAULT_TENANT_ID);
   const prismaClient = await getPrismaForTenant(tenantId);
 
   return runWithTenantStore({ tenantId, prismaClient }, () => fn(tenantId));

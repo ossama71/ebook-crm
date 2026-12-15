@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { wsHub } from "@/lib/realtime/wsHub";
 import { formatRepWithRealName } from "@/utils/repDisplay";
+import { summarizeEmailForInteraction } from "@/lib/emailSummarizer";
 
 export interface ResolvedAttribution {
   brandId: string | null;
@@ -252,7 +253,12 @@ export async function syncEmailMessagesToInteractionsForLead(lead: {
       })
     );
     const existingSubjectDir = new Set(
-      existingEmailInteractions.map((i) => `${i.type}:${(i.summary || "").toLowerCase()}`)
+      existingEmailInteractions.map((i) => {
+        const cleanSummary = (i.summary || "")
+          .replace(/^\[Campaign:[^\]]+\]\s*/i, "")
+          .toLowerCase();
+        return `${i.type}:${cleanSummary}`;
+      })
     );
 
     const assignedRepAttr = await resolveStructuredAttribution({
@@ -280,16 +286,23 @@ export async function syncEmailMessagesToInteractionsForLead(lead: {
           continue;
         }
 
-        const snippet = msg.bodyHtml
-          ? msg.bodyHtml.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180)
-          : thread.snippet || null;
-
         const msgPersona =
           (!isInbound ? msg.senderName : msg.recipientName) ||
           thread.closerPersona ||
           assignedRepAttr.pseudonym ||
           lead.closerPersona ||
           null;
+
+        const emailDigest = await summarizeEmailForInteraction({
+          direction: isInbound ? "inbound" : "outbound",
+          subject: subj,
+          bodyHtml: msg.bodyHtml,
+          senderName: msg.senderName,
+          senderEmail: msg.senderEmail,
+          recipientName: msg.recipientName,
+          recipientEmail: msg.recipientEmail,
+          brandName: threadBrandName,
+        });
 
         await prisma.leadInteraction.create({
           data: {
@@ -298,8 +311,10 @@ export async function syncEmailMessagesToInteractionsForLead(lead: {
             direction: isInbound ? "inbound" : "outbound",
             channel: "Email",
             summary,
-            details: snippet,
-            outcome: isInbound ? "Email Reply Received" : `Sent (${msg.senderEmail})`,
+            details: emailDigest.detailsText || thread.snippet || null,
+            outcome:
+              emailDigest.outcome ||
+              (isInbound ? "Email Reply Received" : `Sent (${msg.senderEmail})`),
             sentiment: isInbound ? "Warm — Interested & Engaged" : null,
             brandId: threadBrandId,
             brandName: threadBrandName,
@@ -308,6 +323,8 @@ export async function syncEmailMessagesToInteractionsForLead(lead: {
             actorName: isInbound
               ? msg.senderName || msg.senderEmail
               : formatRepWithRealName(msgPersona, assignedRepAttr.repRealName),
+            rawTranscript: emailDigest.rawText || null,
+            aiSummaryPointsJson: emailDigest.summaryPointsJson,
             occurredAt,
           },
         });

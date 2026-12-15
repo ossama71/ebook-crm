@@ -286,6 +286,8 @@ export function CreateCampaignModal({
       setChannel("call");
       setCategoryId(defaultCategoryId || "unassigned");
       setBrandId("all");
+      setAutoAdvanceNextLead(true);
+      setAutoPromoteOnPositiveCall(true);
       setSmsExecutionMode("auto_app_handoff");
       setSmsIntervalSeconds(15);
       setSmsMessageGapSeconds(3);

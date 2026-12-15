@@ -20,6 +20,7 @@ import {
   personalizeCampaignEmailForLead,
   generateAiPersonalizedEmailForLead,
 } from "@/lib/emailAi";
+import { summarizeEmailForInteraction } from "@/lib/emailSummarizer";
 import { evaluateLeadTimeWindow } from "@/utils/timezoneWindow";
 import { renderCampaignTextTokens } from "@/utils/campaignSegmentation";
 import { signTrackingParams } from "@/lib/trackingSignature";
@@ -176,6 +177,13 @@ export async function POST(
       testBodyHtml,
     } = body;
 
+    if (campaign.channel === "email" && sessionUser.role === "marketer") {
+      return NextResponse.json(
+        { success: false, error: "Marketing accounts cannot execute or send Email campaigns." },
+        { status: 403 }
+      );
+    }
+
     const config = campaign.configJson ? JSON.parse(campaign.configJson) : {};
     const requestedBrandId: string | null =
       approachingBrandId !== undefined ? approachingBrandId || null : campaign.brandId || null;
@@ -209,6 +217,7 @@ export async function POST(
       }
       const isOptOut = /stop|opt.?out|unsubscribe|dnc/i.test(manualOutcome);
       const isPositive = /reply|positive|booked|interested|call me|accepted|proposal|ready to buy|deposit/i.test(manualOutcome);
+      const wasAlreadyPositive = existingLog.status === "replied";
 
       await prisma.campaignExecutionLog.update({
         where: { id: existingLog.id },
@@ -261,8 +270,11 @@ export async function POST(
           });
         }
         const cleanRawTranscript = typeof rawTranscript === "string" ? rawTranscript.trim() : "";
+        const cleanManualNotes = typeof manualNotes === "string" ? manualNotes.trim() : "";
+        const smsContentToSummarize =
+          cleanRawTranscript || (cleanManualNotes.length >= 25 ? cleanManualNotes : "");
         let aiSmsSummary: Awaited<ReturnType<typeof summarizeManualTranscript>> | null = null;
-        if (cleanRawTranscript) {
+        if (smsContentToSummarize) {
           aiSmsSummary = await summarizeManualTranscript({
             channel: campaign.channel === "email" ? "Email" : "Text / SMS",
             brandName: attr.brandName || lead.brandName,
@@ -270,13 +282,15 @@ export async function POST(
             repName: attr.actorName,
             direction: "inbound",
             outcome: manualOutcome,
-            notes: manualNotes?.trim() || null,
-            rawTranscript: cleanRawTranscript,
+            notes: cleanRawTranscript && cleanManualNotes ? cleanManualNotes : null,
+            rawTranscript: smsContentToSummarize,
           });
         }
         const aiSmsDetails = [
           aiSmsSummary?.points?.length ? aiSmsSummary.points.map((p) => `• ${p}`).join("\n") : null,
-          manualNotes?.trim() || null,
+          cleanManualNotes && (!aiSmsSummary?.points?.length || cleanManualNotes !== smsContentToSummarize)
+            ? cleanManualNotes
+            : null,
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -308,7 +322,7 @@ export async function POST(
           repRealName: attr.repRealName,
           pseudonym: attr.pseudonym,
           actorName: attr.actorName,
-          rawTranscript: cleanRawTranscript || null,
+          rawTranscript: smsContentToSummarize || null,
           aiSummaryPointsJson: aiSmsSummary?.points?.length
             ? JSON.stringify(aiSmsSummary.points)
             : null,
@@ -329,7 +343,7 @@ export async function POST(
               repRealName: attr.repRealName,
               pseudonym: attr.pseudonym,
               occurredAt: smsInteraction.occurredAt,
-              rawTranscript: cleanRawTranscript,
+              rawTranscript: smsContentToSummarize,
             },
             title: aiSmsSummary.title,
             points: aiSmsSummary.points,
@@ -338,7 +352,7 @@ export async function POST(
         }
       }
 
-      if (isPositive) {
+      if (isPositive && !wasAlreadyPositive) {
         await prisma.outreachCampaign.update({
           where: { id: campaign.id },
           data: { repliedOrPositiveCount: { increment: 1 } },
@@ -481,7 +495,7 @@ export async function POST(
       const fromEmail =
         personaAccount?.brandEmail ||
         (isOwnerActor
-          ? (brandAccount?.useCustomSmtp ? brandAccount.fromEmail : "") || settings.defaultFromEmail || ""
+          ? brandAccount?.fromEmail || settings.defaultFromEmail || ""
           : "");
       if (!fromEmail || !fromEmail.includes("@")) {
         return NextResponse.json(
@@ -586,10 +600,40 @@ export async function POST(
       }
     }
 
+    const existingSentLeadIds = new Set<string>();
+    if (campaign.channel === "email") {
+      const priorLogs = await prisma.campaignExecutionLog
+        .findMany({
+          where: {
+            campaignId: campaign.id,
+            channel: "email",
+            stepNumber: Number(stepNumber) || 1,
+            status: { in: ["sent", "delivered", "replied", "unsubscribed"] },
+          },
+          select: { leadId: true },
+        })
+        .catch(() => []);
+      for (const pl of priorLogs) existingSentLeadIds.add(pl.leadId);
+    }
+
+    const optedOutEmailSet = new Set<string>();
+    if (campaign.channel === "email") {
+      const optOuts = await prisma.lead
+        .findMany({
+          where: { emailOptOut: true },
+          select: { emailAddress: true },
+        })
+        .catch(() => []);
+      for (const o of optOuts) {
+        if (o.emailAddress) optedOutEmailSet.add(o.emailAddress.trim().toLowerCase());
+      }
+    }
+
     const results: any[] = [];
     let executedNow = 0;
     let positiveOrDelivered = 0;
     let repliedOrPositive = 0;
+    let rateLimitHit = false;
 
     for (let idx = 0; idx < leads.length; idx++) {
       const lead = leads[idx];
@@ -614,13 +658,23 @@ export async function POST(
 
       // ---------------- EMAIL CAMPAIGN (MINIMALIST) ----------------
       if (campaign.channel === "email") {
-        if (lead.emailOptOut) {
+        if (rateLimitHit) {
+          results.push({ leadId: lead.id, status: "skipped", reason: "Hourly rate limit reached" });
+          continue;
+        }
+        const toEmailRaw = lead.emailAddress?.trim() || "";
+        const toEmail = toEmailRaw.toLowerCase();
+        if (lead.emailOptOut || (toEmail && optedOutEmailSet.has(toEmail))) {
           results.push({ leadId: lead.id, status: "skipped", reason: "Unsubscribed" });
           continue;
         }
 
-        const toEmail = lead.emailAddress?.trim();
-        if (!toEmail || !toEmail.includes("@")) {
+        if (existingSentLeadIds.has(lead.id) && !approvedDraftMap.has(lead.id)) {
+          results.push({ leadId: lead.id, status: "skipped", reason: "Already sent in this campaign step" });
+          continue;
+        }
+
+        if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
           await prisma.campaignExecutionLog.create({
             data: {
               campaignId: campaign.id,
@@ -728,13 +782,31 @@ export async function POST(
           effectiveBrandId || undefined,
           sessionUser.id
         );
+        const isOwnerActor = sessionUser.role === "owner";
+        const fromEmail =
+          personaAccount?.brandEmail ||
+          (isOwnerActor
+            ? brandAccount?.fromEmail || settings.defaultFromEmail || ""
+            : "");
+        if (!fromEmail || !fromEmail.includes("@")) {
+          const noSenderMsg = isOwnerActor
+            ? `No sender email configured for ${effectiveBrandName}. Configure a Brand Email or Relay in Settings.`
+            : `No brand email is assigned to your account for ${effectiveBrandName}. Ask your Company Owner to assign one.`;
+          await prisma.campaignExecutionLog.update({
+            where: { id: execLog.id },
+            data: { status: "failed", outcome: noSenderMsg },
+          });
+          results.push({ leadId: lead.id, status: "failed", reason: noSenderMsg });
+          continue;
+        }
+
         const appBase = (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "").replace(/\/+$/, "");
         const activeTenantId = sessionUser.tenantId || "omni-tenant-01";
         const tenantParam = `tenant=${encodeURIComponent(activeTenantId)}`;
         const messageKey = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-        const openSig = signTrackingParams(["open", campaign.id, lead.id, execLog.id]);
-        const unsubSig = signTrackingParams(["unsub", campaign.id, lead.id]);
+        const openSig = signTrackingParams(["open", campaign.id, lead.id, execLog.id, messageKey, activeTenantId]);
+        const unsubSig = signTrackingParams(["unsub", campaign.id, lead.id, activeTenantId]);
         const openPixelUrl =
           settings.enableOpenTracking !== false && appBase
             ? `${appBase}/api/campaigns/track/open?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&log=${encodeURIComponent(execLog.id)}&mid=${encodeURIComponent(messageKey)}&${tenantParam}&sig=${encodeURIComponent(openSig)}`
@@ -750,7 +822,7 @@ export async function POST(
                 /href=(["'])(https?:\/\/[^"']+)\1/gi,
                 (_m, q, rawHref) => {
                   const decodedUrl = String(rawHref).replace(/&amp;/g, "&");
-                  const clickSig = signTrackingParams(["click", campaign.id, lead.id, execLog.id, decodedUrl]);
+                  const clickSig = signTrackingParams(["click", campaign.id, lead.id, execLog.id, decodedUrl, activeTenantId]);
                   return `href=${q}${appBase}/api/campaigns/track/click?cid=${encodeURIComponent(campaign.id)}&lid=${encodeURIComponent(lead.id)}&log=${encodeURIComponent(execLog.id)}&${tenantParam}&url=${encodeURIComponent(decodedUrl)}&sig=${encodeURIComponent(clickSig)}${q}`;
                 }
               )
@@ -764,12 +836,6 @@ export async function POST(
           unsubscribeUrl,
         });
 
-        const isOwnerActor = sessionUser.role === "owner";
-        const fromEmail =
-          personaAccount?.brandEmail ||
-          (isOwnerActor
-            ? (brandAccount?.useCustomSmtp ? brandAccount.fromEmail : "") || settings.defaultFromEmail || ""
-            : "");
         const fromName = customerPersona;
 
         const { smtpAttachments, dbAttachmentsMeta } = preResolvedAttachments;
@@ -790,6 +856,9 @@ export async function POST(
         });
 
         if (!dispatchRes.success) {
+          if (/Hourly sending limit reached/i.test(dispatchRes.error || "")) {
+            rateLimitHit = true;
+          }
           await prisma.campaignExecutionLog.update({
             where: { id: execLog.id },
             data: {
@@ -802,25 +871,45 @@ export async function POST(
         }
 
         const stripSnippet = bodyRaw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
-        const thread = await prisma.emailThread.create({
-          data: {
-            authorName: lead.authorName,
-            authorEmail: toEmail,
-            authorPhone: lead.phoneNumber || null,
-            brandName: effectiveBrandName,
-            brandId: effectiveBrandId,
-            closerPersona: customerPersona,
-            subject,
-            snippet: stripSnippet,
-            folder: "sent",
-            dealValue: Number(lead.dealValue) || 0,
-            depositAmount: Number(lead.depositRequirement) || 0,
-            genre: lead.genre || "General",
-            wordCount: Number(lead.wordCount) || 0,
-            leadId: lead.id,
-            unread: false,
+        const existingThread = await prisma.emailThread.findFirst({
+          where: {
+            OR: [
+              { leadId: lead.id, ...(effectiveBrandId ? { brandId: effectiveBrandId } : {}) },
+              { authorEmail: toEmail, ...(effectiveBrandId ? { brandId: effectiveBrandId } : {}) },
+            ],
+            folder: { notIn: ["trash", "junk"] },
           },
+          orderBy: { lastMessageAt: "desc" },
         });
+        const thread = existingThread
+          ? await prisma.emailThread.update({
+              where: { id: existingThread.id },
+              data: {
+                lastMessageAt: new Date(),
+                snippet: stripSnippet,
+                ...(existingThread.folder === "inbox" ? {} : { folder: "sent" }),
+                ...(!existingThread.leadId ? { leadId: lead.id } : {}),
+              },
+            })
+          : await prisma.emailThread.create({
+              data: {
+                authorName: lead.authorName,
+                authorEmail: toEmail,
+                authorPhone: lead.phoneNumber || null,
+                brandName: effectiveBrandName,
+                brandId: effectiveBrandId,
+                closerPersona: customerPersona,
+                subject,
+                snippet: stripSnippet,
+                folder: "sent",
+                dealValue: Number(lead.dealValue) || 0,
+                depositAmount: Number(lead.depositRequirement) || 0,
+                genre: lead.genre || "General",
+                wordCount: Number(lead.wordCount) || 0,
+                leadId: lead.id,
+                unread: false,
+              },
+            });
 
         await prisma.emailMessage.create({
           data: {
@@ -828,7 +917,7 @@ export async function POST(
             threadId: thread.id,
             senderType: "closer",
             senderName: fromName,
-            senderEmail: fromEmail,
+            senderEmail: dispatchRes.resolvedFromEmail || fromEmail,
             recipientName: lead.authorName,
             recipientEmail: toEmail,
             subject,
@@ -848,14 +937,26 @@ export async function POST(
           data: { outcome: finalOutcome, messagePreview: subject },
         });
 
+        const emailDigest = await summarizeEmailForInteraction({
+          direction: "outbound",
+          subject,
+          bodyHtml: htmlBody,
+          bodyText: stripSnippet,
+          senderName: customerPersona || fromName,
+          senderEmail: dispatchRes.resolvedFromEmail || fromEmail,
+          recipientName: lead.authorName,
+          recipientEmail: toEmail,
+          brandName: effectiveBrandName,
+        });
+
         await recordLeadInteraction({
           leadId: lead.id,
           type: "email_sent",
           direction: "outbound",
           channel: "Email",
           summary: `[Campaign: ${campaign.name}] Email Sent: ${subject}`,
-          details: stripSnippet,
-          outcome: finalOutcome,
+          details: emailDigest.detailsText || stripSnippet,
+          outcome: emailDigest.outcome || finalOutcome,
           sentiment: "Neutral — Exploring / Undecided",
           campaignSegment: campaign.category?.name || "Unassigned",
           campaignName: campaign.name,
@@ -864,6 +965,8 @@ export async function POST(
           repRealName: sessionUser.realFullName || null,
           pseudonym: customerPersona,
           actorName: actorDisplayLabel,
+          rawTranscript: emailDigest.rawText || null,
+          aiSummaryPointsJson: emailDigest.summaryPointsJson,
           occurredAt: new Date(),
           skipBroadcast: true,
         });
@@ -928,13 +1031,31 @@ export async function POST(
             ? "Manual Copy & Send"
             : "Dispatched via PC SMS App";
 
+        const rawSmsJoined = renderedMessages.map((m, i) => (renderedMessages.length > 1 ? `[${i + 1}] ${m}` : m)).join("\n");
+        let aiSmsDispatchSummary: Awaited<ReturnType<typeof summarizeManualTranscript>> | null = null;
+        if (rawSmsJoined.length >= 25) {
+          aiSmsDispatchSummary = await summarizeManualTranscript({
+            channel: "Text / SMS",
+            brandName: effectiveBrandName,
+            authorName: lead.authorName,
+            repName: actorDisplayLabel,
+            direction: "outbound",
+            outcome: `${modeLabel} (${closerDid})`,
+            rawTranscript: rawSmsJoined,
+          });
+        }
+
         await recordLeadInteraction({
           leadId: lead.id,
           type: "sms_outbound",
           direction: "outbound",
           channel: "Text / SMS",
-          summary: `[Campaign: ${campaign.name}] Text Dispatched (${renderedMessages.length} msg${renderedMessages.length > 1 ? "s" : ""})`,
-          details: renderedMessages.map((m, i) => (renderedMessages.length > 1 ? `[${i + 1}] ${m}` : m)).join("\n"),
+          summary: aiSmsDispatchSummary?.title
+            ? `[Campaign: ${campaign.name}] Text: ${aiSmsDispatchSummary.title}`
+            : `[Campaign: ${campaign.name}] Text Dispatched (${renderedMessages.length} msg${renderedMessages.length > 1 ? "s" : ""})`,
+          details: aiSmsDispatchSummary?.points?.length
+            ? aiSmsDispatchSummary.points.map((p) => `• ${p}`).join("\n")
+            : rawSmsJoined,
           outcome: `${modeLabel} (${closerDid})`,
           campaignSegment: campaign.category?.name || "Unassigned",
           campaignName: campaign.name,
@@ -943,6 +1064,10 @@ export async function POST(
           repRealName: sessionUser.realFullName || null,
           pseudonym: customerPersona,
           actorName: actorDisplayLabel,
+          rawTranscript: rawSmsJoined || null,
+          aiSummaryPointsJson: aiSmsDispatchSummary?.points?.length
+            ? JSON.stringify(aiSmsDispatchSummary.points)
+            : null,
           occurredAt: new Date(),
           skipBroadcast: true,
         });
@@ -990,8 +1115,11 @@ export async function POST(
         );
 
         const cleanCallTranscript = typeof rawTranscript === "string" ? rawTranscript.trim() : "";
+        const cleanCallNotes = typeof callNotes === "string" ? callNotes.trim() : "";
+        const callContentToSummarize =
+          cleanCallTranscript || (cleanCallNotes.length >= 25 ? cleanCallNotes : "");
         let aiCallSummary: Awaited<ReturnType<typeof summarizeManualTranscript>> | null = null;
-        if (cleanCallTranscript) {
+        if (callContentToSummarize) {
           aiCallSummary = await summarizeManualTranscript({
             channel: "Phone Call",
             brandName: effectiveBrandName,
@@ -999,8 +1127,8 @@ export async function POST(
             repName: actorDisplayLabel,
             direction: "outbound",
             outcome: outcomeStr,
-            notes: callNotes?.trim() || null,
-            rawTranscript: cleanCallTranscript,
+            notes: cleanCallTranscript && cleanCallNotes ? cleanCallNotes : null,
+            rawTranscript: callContentToSummarize,
           });
         }
 
@@ -1018,7 +1146,11 @@ export async function POST(
             aiCallSummary?.points?.length
               ? aiCallSummary.points.map((p) => `• ${p}`).join("\n")
               : null,
-            callNotes?.trim() || (!aiCallSummary?.points?.length ? renderMergeTags(config.callScript || "", lead, customerPersona, closerDid, undefined, idx, effectiveBrandName).slice(0, 160) : null),
+            cleanCallNotes && (!aiCallSummary?.points?.length || cleanCallNotes !== callContentToSummarize)
+              ? cleanCallNotes
+              : !aiCallSummary?.points?.length
+              ? renderMergeTags(config.callScript || "", lead, customerPersona, closerDid, undefined, idx, effectiveBrandName).slice(0, 160)
+              : null,
             callDurationSec ? `Duration: ${callDurationSec}s` : null,
             callbackAt
               ? `Callback Requested: ${new Date(callbackAt).toLocaleString()}`
@@ -1044,7 +1176,7 @@ export async function POST(
           repRealName: sessionUser.realFullName || null,
           pseudonym: customerPersona,
           actorName: actorDisplayLabel,
-          rawTranscript: cleanCallTranscript || null,
+          rawTranscript: callContentToSummarize || null,
           aiSummaryPointsJson: aiCallSummary?.points?.length
             ? JSON.stringify(aiCallSummary.points)
             : null,

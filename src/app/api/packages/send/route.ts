@@ -139,6 +139,9 @@ export async function POST(request: NextRequest) {
         ${packageCardHtml}
       </div>`;
 
+      const clientMessageKey = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const appBaseUrl = (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin || "").replace(/\/+$/, "");
+
       const dispatchRes = await sendEmail({
         to: toEmail,
         recipientName: String(clientName || "Client").trim(),
@@ -150,6 +153,8 @@ export async function POST(request: NextRequest) {
         brandId: effectiveBrandId || undefined,
         brandName: effectiveBrandName,
         senderUserId: sessionUser.id,
+        trackingMessageId: clientMessageKey,
+        appBaseUrl,
       });
 
       if (!dispatchRes.success) {
@@ -177,6 +182,7 @@ export async function POST(request: NextRequest) {
 
       await prisma.emailMessage.create({
         data: {
+          id: clientMessageKey,
           threadId: thread.id,
           senderType: "closer",
           senderName: effectivePseudonym,

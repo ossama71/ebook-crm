@@ -39,22 +39,49 @@ function parseEmailAiJson(
   rawText: string,
   fallbackSubject: string
 ): { subject: string; bodyHtml: string; personalizationPointsUsed: string[] } {
-  const cleaned = rawText
+  const cleaned = String(rawText || "")
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/```\s*$/i, "")
     .trim();
 
-  try {
-    const parsed = JSON.parse(cleaned);
+  const parseCandidate = (jsonCandidate: string) => {
+    const parsed = JSON.parse(jsonCandidate);
     const subject = String(parsed?.subject || fallbackSubject).trim() || fallbackSubject;
     const rawBody = String(parsed?.bodyHtml || parsed?.body || "").trim();
     const bodyHtml = normalizeBodyToHtml(rawBody);
     const personalizationPointsUsed = Array.isArray(parsed?.personalizationPointsUsed)
       ? parsed.personalizationPointsUsed.map((x: unknown) => String(x || "").trim()).filter(Boolean)
       : [];
-
     return { subject, bodyHtml, personalizationPointsUsed };
+  };
+
+  try {
+    return parseCandidate(cleaned);
   } catch {
+    // Attempt extracting the first JSON object if wrapped by model commentary
+    const firstBrace = cleaned.indexOf("{");
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      try {
+        return parseCandidate(cleaned.slice(firstBrace, lastBrace + 1));
+      } catch {}
+    }
+
+    // Never dump raw JSON syntax into the email editor if JSON parsing still fails
+    const looksLikeBrokenJson = cleaned.trim().startsWith("{") && /"subject"|"bodyHtml"|"body"/i.test(cleaned);
+    if (looksLikeBrokenJson) {
+      const subjMatch = cleaned.match(/"subject"\s*:\s*"([^"]+)"/i);
+      const bodyMatch = cleaned.match(/"(?:bodyHtml|body)"\s*:\s*"([\s\S]+?)"(?=\s*[,}])/i);
+      const recoveredBody = bodyMatch?.[1]
+        ? bodyMatch[1].replace(/\\n/g, "\n").replace(/\\"/g, '"')
+        : "";
+      return {
+        subject: subjMatch?.[1] || fallbackSubject,
+        bodyHtml: normalizeBodyToHtml(recoveredBody || "Wanted to follow up on your manuscript project."),
+        personalizationPointsUsed: [],
+      };
+    }
+
     return {
       subject: fallbackSubject,
       bodyHtml: normalizeBodyToHtml(cleaned),
@@ -309,12 +336,17 @@ export async function buildLeadAiDossier(params: {
 export async function buildAudienceSegmentInsights(params: {
   categoryId?: string | null;
   brandId?: string | null;
+  allowedBrandIds?: string[] | null;
 }): Promise<string> {
   try {
     const leads = await prisma.lead.findMany({
       where: {
         ...(params.categoryId ? { campaignCategoryId: params.categoryId } : {}),
-        ...(params.brandId ? { brandId: params.brandId } : {}),
+        ...(params.brandId
+          ? { brandId: params.brandId }
+          : params.allowedBrandIds && params.allowedBrandIds.length > 0
+          ? { brandId: { in: params.allowedBrandIds } }
+          : {}),
       },
       select: {
         genre: true,
@@ -438,6 +470,7 @@ export async function generateCampaignEmailTemplateWithAi(params: {
   categoryId?: string | null;
   categoryName?: string | null;
   brandId?: string | null;
+  allowedBrandIds?: string[] | null;
   brandName: string;
   existingSubject?: string | null;
   existingDraftHtml?: string | null;
@@ -446,6 +479,7 @@ export async function generateCampaignEmailTemplateWithAi(params: {
     ? await buildAudienceSegmentInsights({
         categoryId: params.categoryId,
         brandId: params.brandId,
+        allowedBrandIds: params.allowedBrandIds,
       })
     : "";
 
@@ -578,8 +612,9 @@ export async function generateAiPersonalizedEmailForLead(params: {
     jsonMode: true,
   });
 
+  const primaryBookTitle = dossier.lead.books?.[0]?.title;
   const fallbackSubject = `${params.brandName} — Following up on ${
-    dossier.lead.bookTitle || "your book"
+    primaryBookTitle || "your book"
   }`;
   const parsed = parseEmailAiJson(aiRes.text, fallbackSubject);
 

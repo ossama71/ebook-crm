@@ -42,6 +42,15 @@ async function clearPersonaEmailForUserBrand(
       },
     })
     .catch(() => {});
+  const remainingPersona = await prisma.brandPersona
+    .findFirst({ where: { userId, brandEmail: { not: null } }, select: { brandEmail: true } })
+    .catch(() => null);
+  await prisma.user
+    .update({
+      where: { id: userId },
+      data: { brandEmail: remainingPersona?.brandEmail || null },
+    })
+    .catch(() => {});
   invalidateSessionUserCache(tenantId, userId);
 }
 
@@ -203,7 +212,7 @@ export async function POST(req: NextRequest) {
     } = body;
 
     const cleanEmail = String(email || "").trim().toLowerCase();
-    if (!brandId || !cleanEmail || !cleanEmail.includes("@")) {
+    if (!brandId || !cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return NextResponse.json(
         { success: false, error: "Valid Brand ID and Email Address are required." },
         { status: 400 }
@@ -264,7 +273,7 @@ export async function POST(req: NextRequest) {
     const isCustom = Boolean(useCustomSmtp);
     const resolvedPassword = !isCustom
       ? null
-      : smtpPassword === "••••••••" || smtpPassword === undefined
+      : smtpPassword === "••••••••" || smtpPassword === undefined || smtpPassword === ""
       ? existing?.smtpPassword || null
       : String(smtpPassword || "").trim() || null;
 
@@ -363,7 +372,13 @@ export async function POST(req: NextRequest) {
         ? `Saved ${cleanEmail} and assigned to representative${verifiedSuffix}.`
         : `Saved ${cleanEmail} under ${brand.name}${verifiedSuffix}.`,
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === "P2002") {
+      return NextResponse.json(
+        { success: false, error: "This email address already exists under this brand." },
+        { status: 409 }
+      );
+    }
     return apiErrorResponse(error, "POST /api/settings/email/mailboxes", "Failed to save brand email");
   }
 }
